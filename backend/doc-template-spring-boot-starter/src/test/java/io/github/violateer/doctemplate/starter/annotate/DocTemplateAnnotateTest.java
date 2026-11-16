@@ -1,6 +1,9 @@
 package io.github.violateer.doctemplate.starter.annotate;
 
+import io.github.violateer.doctemplate.starter.convert.BuiltinConverters;
+import io.github.violateer.doctemplate.starter.convert.DocTemplateConverterRegistry;
 import io.github.violateer.doctemplate.starter.db.DocTemplateDialect;
+import io.github.violateer.doctemplate.starter.service.DocTemplateImageLoader;
 import io.github.violateer.doctemplate.starter.service.DocTemplateRenderer;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
@@ -15,6 +18,7 @@ import org.junit.jupiter.api.Test;
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
 import java.util.List;
+import java.util.Map;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertDoesNotThrow;
@@ -34,11 +38,11 @@ class DocTemplateAnnotateTest {
 
     private static DocTemplateMarkPlan plan() {
         DocTemplateMarkPlan.Block main = new DocTemplateMarkPlan.Block("main", "检验报告主信息", "object",
-                List.of(new DocTemplateMarkPlan.Field("report_no", "报告编号", "string", List.of("2026-0011"))));
+                List.of(new DocTemplateMarkPlan.Field("report_no", "报告编号", "string", List.of("2026-0011"), List.of())));
         DocTemplateMarkPlan.Block items = new DocTemplateMarkPlan.Block("items", "检验明细", "array", List.of(
-                new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#", "2#")),
-                new DocTemplateMarkPlan.Field("result", "结果", "string", List.of("合格", "不合格")),
-                new DocTemplateMarkPlan.Field("judge", "判定", "string", List.of("合格", "不合格"))));
+                new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#", "2#"), List.of()),
+                new DocTemplateMarkPlan.Field("result", "结果", "string", List.of("合格", "不合格"), List.of()),
+                new DocTemplateMarkPlan.Field("judge", "判定", "string", List.of("合格", "不合格"), List.of())));
         List<DocTemplateMarkPlan.Mark> marks = List.of(
                 new DocTemplateMarkPlan.Mark("value", new DocTemplateMarkPlan.At(0, null, null, null, null, null, null),
                         "main", "report_no", "2026-0011", List.of(), null, null),
@@ -130,7 +134,7 @@ class DocTemplateAnnotateTest {
     void reportsNestedLoopsAsOverlap() {
         DocTemplateMarkPlan.Block items = plan().blocks().get(1);
         DocTemplateMarkPlan.Block materials = new DocTemplateMarkPlan.Block("materials", "物料明细", "array",
-                List.of(new DocTemplateMarkPlan.Field("material", "物料", "string", List.of("A"))));
+                List.of(new DocTemplateMarkPlan.Field("material", "物料", "string", List.of("A"), List.of())));
         DocTemplateMarkPlan plan = new DocTemplateMarkPlan(List.of(items, materials), List.of(
                 new DocTemplateMarkPlan.Mark("loop", new DocTemplateMarkPlan.At(null, 0, null, 1, 4, null, null),
                         "items", null, null, List.of(), null, null),
@@ -277,6 +281,18 @@ class DocTemplateAnnotateTest {
         assertTrue(error.getMessage().contains("报告编号：2026-0011"), "报错要带上实际内容，否则没法排查");
     }
 
+    /** 模拟数据的条数跟样例值走：原文数据区有几行，生成的 SQL 就铺几行（上限 5 行）。 */
+    @Test
+    void mockRowsFollowSamples() {
+        DocTemplateMarkPlan.Block block = new DocTemplateMarkPlan.Block("items", "明细", "array", List.of(
+                new DocTemplateMarkPlan.Field("no", "编号", "string",
+                        List.of("1", "2", "3", "4", "5", "6"), List.of())));
+
+        assertEquals(5, DocTemplateMockData.rowCount(block), "最多 5 行");
+        String sql = DocTemplateMockData.sql(block, DocTemplateDialect.MYSQL);
+        assertEquals(5, sql.split("union all", -1).length, "5 行数据 = 4 个 union all：" + sql);
+    }
+
     @Test
     void mockSqlIsPortableExceptOracle() {
         DocTemplateMarkPlan.Block items = plan().blocks().get(1);
@@ -292,7 +308,7 @@ class DocTemplateAnnotateTest {
     @Test
     void rejectsReservedWordAsFieldName() {
         DocTemplateMarkPlan.Block block = new DocTemplateMarkPlan.Block("main", "主信息", "object",
-                List.of(new DocTemplateMarkPlan.Field("date", "日期", "date", List.of("2026-11-01"))));
+                List.of(new DocTemplateMarkPlan.Field("date", "日期", "date", List.of("2026-11-01"), List.of())));
         DocTemplateMarkPlan plan = new DocTemplateMarkPlan(List.of(block), List.of(
                 new DocTemplateMarkPlan.Mark("value", new DocTemplateMarkPlan.At(0, null, null, null, null, null, null),
                         "main", "date", "2026-11-01", List.of(), null, null)), List.of());
@@ -317,9 +333,9 @@ class DocTemplateAnnotateTest {
     @Test
     void regionLoopRepeatsEveryRowInTheRegion() throws Exception {
         DocTemplateMarkPlan.Block items = new DocTemplateMarkPlan.Block("items", "明细", "array", List.of(
-                new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#", "2#")),
-                new DocTemplateMarkPlan.Field("result", "结果", "string", List.of("合格", "合格")),
-                new DocTemplateMarkPlan.Field("judge", "判定", "string", List.of("合格", "合格"))));
+                new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#", "2#"), List.of()),
+                new DocTemplateMarkPlan.Field("result", "结果", "string", List.of("合格", "合格"), List.of()),
+                new DocTemplateMarkPlan.Field("judge", "判定", "string", List.of("合格", "合格"), List.of())));
         DocTemplateMarkPlan plan = new DocTemplateMarkPlan(List.of(items), List.of(
                 new DocTemplateMarkPlan.Mark("region", new DocTemplateMarkPlan.At(null, null, 0, 1, 2, null, null),
                         "items", null, null, List.of(), null, null),
@@ -351,9 +367,9 @@ class DocTemplateAnnotateTest {
     @Test
     void regionLoopWorksOnSheets() throws Exception {
         DocTemplateMarkPlan.Block items = new DocTemplateMarkPlan.Block("items", "明细", "array", List.of(
-                new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#", "2#")),
-                new DocTemplateMarkPlan.Field("result", "结果", "string", List.of("合格", "合格")),
-                new DocTemplateMarkPlan.Field("judge", "判定", "string", List.of("合格", "合格"))));
+                new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#", "2#"), List.of()),
+                new DocTemplateMarkPlan.Field("result", "结果", "string", List.of("合格", "合格"), List.of()),
+                new DocTemplateMarkPlan.Field("judge", "判定", "string", List.of("合格", "合格"), List.of())));
         DocTemplateMarkPlan plan = new DocTemplateMarkPlan(List.of(items), List.of(
                 new DocTemplateMarkPlan.Mark("region", new DocTemplateMarkPlan.At(null, 0, null, 1, 2, null, null),
                         "items", null, null, List.of(), null, null),
@@ -371,6 +387,80 @@ class DocTemplateAnnotateTest {
         assertEquals(5, sheet.getLastRowNum() + 1, "表头 + 两条样例 × 每项两行");
         assertEquals("1#", sheet.getRow(1).getCell(0).getStringCellValue());
         assertEquals("2#", sheet.getRow(3).getCell(0).getStringCellValue());
+    }
+
+    /** 字段级格式配置：落笔时拼进占位符，渲染时按它格式化。 */
+    @Test
+    void writesFieldConvertersIntoThePlaceholder() throws Exception {
+        DocTemplateMarkPlan.Block main = new DocTemplateMarkPlan.Block("main", "主信息", "object", List.of(
+                new DocTemplateMarkPlan.Field("report_date", "报告日期", "date", List.of("2026-11-01"),
+                        List.of(new DocTemplateMarkPlan.Converter("date", Map.of("pattern", "yyyy年M月d日"))))));
+        DocTemplateMarkPlan plan = new DocTemplateMarkPlan(List.of(main), List.of(
+                new DocTemplateMarkPlan.Mark("value", new DocTemplateMarkPlan.At(0, null, null, null, null, null, null),
+                        "main", "report_date", "2026-11-01", List.of(), null, null)), List.of());
+
+        byte[] source;
+        try (XWPFDocument document = new XWPFDocument(); ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            document.createParagraph().createRun().setText("报告日期：2026-11-01");
+            document.write(out);
+            source = out.toByteArray();
+        }
+
+        byte[] annotated = new DocTemplateAnnotator().apply(source, "DOCX", plan).bytes();
+        try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(annotated))) {
+            assertEquals("报告日期：${main.report_date|date(pattern=yyyy年M月d日)}",
+                    document.getParagraphs().get(0).getText());
+        }
+
+        byte[] rendered = renderer().render(annotated, "DOCX", DocTemplateMockData.params(plan));
+        try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(rendered))) {
+            assertEquals("报告日期：2026年11月1日", document.getParagraphs().get(0).getText(),
+                    "转换器要真的按 pattern 格式化，否则这条配置只是写进了文件");
+        }
+    }
+
+    /** 带内置转换器的渲染器：默认构造只给空注册表，测不出转换效果。 */
+    private static DocTemplateRenderer renderer() {
+        return new DocTemplateRenderer(new DocTemplateImageLoader(),
+                new DocTemplateConverterRegistry(BuiltinConverters.all(), List.of()));
+    }
+
+    @Test
+    @DisplayName("不支持的转换器在计划校验阶段就拒绝")
+    void rejectsUnsupportedConverter() {
+        DocTemplateMarkPlan plan = converterPlan(new DocTemplateMarkPlan.Converter("dict", Map.of("code", "x")));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, plan::validate);
+        assertTrue(error.getMessage().contains("不支持"), error.getMessage());
+        assertTrue(error.getMessage().contains("date"), "报错要列出可用的转换器：" + error.getMessage());
+    }
+
+    @Test
+    @DisplayName("日期格式串写错当场报错，不会原样写进模板")
+    void rejectsInvalidDatePattern() {
+        DocTemplateMarkPlan plan = converterPlan(
+                new DocTemplateMarkPlan.Converter("date", Map.of("pattern", "yyyy-MM-dd '")));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, plan::validate);
+        assertTrue(error.getMessage().contains("不合法"), error.getMessage());
+    }
+
+    @Test
+    @DisplayName("参数值不能带占位符分隔符，否则写进模板就把语法弄坏了")
+    void rejectsUnsafeConverterArgument() {
+        DocTemplateMarkPlan plan = converterPlan(
+                new DocTemplateMarkPlan.Converter("number", Map.of("prefix", "¥{总}")));
+
+        IllegalArgumentException error = assertThrows(IllegalArgumentException.class, plan::validate);
+        assertTrue(error.getMessage().contains("不能写进占位符"), error.getMessage());
+    }
+
+    private static DocTemplateMarkPlan converterPlan(DocTemplateMarkPlan.Converter converter) {
+        DocTemplateMarkPlan.Block main = new DocTemplateMarkPlan.Block("main", "主信息", "object", List.of(
+                new DocTemplateMarkPlan.Field("amount", "金额", "number", List.of("1,234.50"), List.of(converter))));
+        return new DocTemplateMarkPlan(List.of(main), List.of(
+                new DocTemplateMarkPlan.Mark("value", new DocTemplateMarkPlan.At(0, null, null, null, null, null, null),
+                        "main", "amount", "1,234.50", List.of(), null, null)), List.of());
     }
 
     /** 区域循环的样例：表头 + 两行同结构数据。 */

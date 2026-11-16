@@ -114,7 +114,7 @@ export interface AiStatus {
   trace_enabled?: boolean;
 }
 
-/** AI 导入任务（列表行）。上传只产生这一行，分析在后台跑。 */
+/** AI 导入任务（列表行）。上传即开始分析，这一行就是任务本身。 */
 export interface AiImportRow {
   id: number;
   file_name: string;
@@ -134,7 +134,6 @@ export interface AiImportRow {
   finish_time: string | null;
   elapsed_ms: number | null;
   has_file?: boolean;
-  can_start?: boolean;
   /** 重新分析：任何不在执行中的任务都能点，已生成模板的会写回原模板 */
   can_rerun?: boolean;
   can_delete?: boolean;
@@ -156,103 +155,18 @@ export interface AiTraceRow {
   create_time: string | null;
 }
 
-/** 任务详情：比列表多计划原文、失败原因、思维链与阶段顺序。 */
+/** 任务详情：比列表多失败原因、思维链与阶段顺序。 */
 export interface AiImportDetail extends AiImportRow {
-  plan_json: string | null;
   stages: string[];
   failures: { attempt: number; stage: string | null; error: string; elapsed_ms: number }[];
   traces: AiTraceRow[];
 }
 
 /**
- * 轮询用的轻量进度：形状与详情一致，但没有计划原文与失败原因汇总，
+ * 轮询用的轻量进度：形状与详情一致，但没有失败原因汇总，
  * 失败原因由前端按带 `error` 的思维链行现算。
  */
-export interface AiImportProgress extends Omit<AiImportDetail, 'plan_json' | 'failures' | 'traces'> {
+export interface AiImportProgress extends Omit<AiImportDetail, 'failures' | 'traces'> {
   traces: AiTraceRow[];
 }
 
-/** 标记计划里的一块：`shape` 是 `object`（单条）或 `array`（多条）。 */
-export interface PlanBlock {
-  code: string;
-  name: string;
-  shape: 'object' | 'array';
-  fields: PlanField[];
-}
-
-export interface PlanField {
-  field: string;
-  label: string;
-  type: 'string' | 'number' | 'date' | 'boolean';
-  samples: string[];
-}
-
-/**
- * 标记计划。字段名固定驼峰（`rowTo` 不是 `row_to`），原样回传给后端即可。
- */
-export interface MarkPlan {
-  blocks: PlanBlock[];
-  marks: PlanMark[];
-  ignore?: { at: Record<string, number>; reason: string }[];
-}
-
-export interface PlanMark {
-  kind: 'value' | 'loop' | 'region';
-  at: {
-    paragraph?: number;
-    sheet?: number;
-    table?: number;
-    row?: number;
-    rowTo?: number;
-    cell?: number;
-    p?: number;
-  };
-  block: string;
-  field?: string;
-  replace?: string;
-  merge?: number[];
-  by?: string;
-}
-
-/** 自检返回的一块：带生成的模拟 SQL 和行数。 */
-export interface CheckBlock {
-  code: string;
-  name: string | null;
-  shape: string;
-  rows: number;
-  fields: PlanField[];
-  sql: string;
-}
-
-export interface CheckResult {
-  ok: boolean;
-  error?: string;
-  template_id?: number;
-  version_id?: number;
-  file_type?: FileType;
-  blocks?: CheckBlock[];
-  placeholders?: string[];
-  unbound?: string[];
-  suggestions?: ConverterSuggestion[];
-  warnings?: string[];
-  ignored?: { at: Record<string, number>; reason: string }[];
-  output_bytes?: number;
-}
-
-/** 值转换建议：只提一句，不会自动写进数据块。 */
-export interface ConverterSuggestion {
-  block: string;
-  field: string;
-  converter: string;
-  reason: string;
-}
-
-/** AI 出计划的结果：成功时把自检结果平铺进来，失败时带每次尝试的原因。 */
-export interface AiPlanResult extends CheckResult {
-  attempt?: number;
-  attempts?: number;
-  model?: string;
-  elapsed_ms?: number;
-  plan?: MarkPlan;
-  failures?: { attempt: number; stage: string; error: string; elapsed_ms: number }[];
-}

@@ -7,6 +7,7 @@ import io.github.violateer.doctemplate.starter.support.DocTemplateColumnSpec;
 import io.github.violateer.doctemplate.starter.support.DocTemplateImageSpec;
 import io.github.violateer.doctemplate.starter.support.DocTemplateJson;
 import io.github.violateer.doctemplate.starter.support.DocTemplateMergeAlign;
+import io.github.violateer.doctemplate.starter.support.DocxRuns;
 import org.apache.poi.ss.usermodel.*;
 import org.apache.poi.ss.util.CellRangeAddress;
 import org.apache.poi.ss.util.CellReference;
@@ -520,7 +521,7 @@ public class DocTemplateRenderer {
                                     List<DocTemplateImageSpec> images) {
         List<XWPFRun> runs = paragraph.getRuns();
         if (runs == null || runs.isEmpty()) return;
-        String original = paragraphText(runs);
+        String original = DocxRuns.text(paragraph);
         if (original.isEmpty() || original.indexOf('{') < 0) return;
         List<ParagraphSegment> segments = paragraphSegments(original, params, images, runs);
         if (segments == null) return;
@@ -548,7 +549,7 @@ public class DocTemplateRenderer {
      */
     private List<ParagraphSegment> paragraphSegments(String text, Map<String, Object> params,
                                                      List<DocTemplateImageSpec> images, List<XWPFRun> runs) {
-        int[] starts = runStarts(runs);
+        int[] starts = DocxRuns.starts(runs);
         List<CTRPr> formats = runFormats(runs);
         List<ParagraphSegment> segments = new ArrayList<>();
         Matcher matcher = PLACEHOLDER.matcher(text);
@@ -583,7 +584,7 @@ public class DocTemplateRenderer {
             String replaced = stringify(resolve(token, params));
             if (!replaced.equals(matcher.group())) changed = true;
             segments.add(ParagraphSegment.ofText(replaced, formattingAt(starts, formats, matcher.start()),
-                    runAt(starts, matcher.start())));
+                    DocxRuns.runAt(starts, matcher.start())));
             cursor = matcher.end();
         }
         if (!changed) return null;
@@ -596,7 +597,7 @@ public class DocTemplateRenderer {
                                       int[] starts, List<CTRPr> formats) {
         int cursor = from;
         while (cursor < to) {
-            int run = runAt(starts, cursor);
+            int run = DocxRuns.runAt(starts, cursor);
             int end = Math.min(to, starts[run + 1]);
             segments.add(ParagraphSegment.ofText(text.substring(cursor, end), formattingOf(formats, run), run));
             cursor = end;
@@ -617,47 +618,9 @@ public class DocTemplateRenderer {
         }
         for (int i = 0; i < runs.size(); i++) {
             String value = merged[i] == null ? "" : merged[i];
-            if (value.equals(runText(runs.get(i)))) continue;
-            setRunText(runs.get(i), value);
+            if (value.equals(DocxRuns.text(runs.get(i)))) continue;
+            DocxRuns.setText(runs.get(i), value);
         }
-    }
-
-    /**
-     * 把一个 run 的文本整体换成 {@code text}，只留一个 {@code w:t}。
-     *
-     * <p>POI 的 {@code setText(value, 0)} 只改第 0 个 {@code w:t}，一个 run 里有多段文本
-     * （Word 另存、跨版本复制常见）时后面的会残留成重影，所以多出来的手动删掉。</p>
-     */
-    private static void setRunText(XWPFRun run, String text) {
-        run.setText(text, 0);
-        CTR ctr = run.getCTR();
-        for (int i = ctr.sizeOfTArray() - 1; i >= 1; i--) ctr.removeT(i);
-    }
-
-    private static String paragraphText(List<XWPFRun> runs) {
-        StringBuilder sb = new StringBuilder();
-        for (XWPFRun run : runs) sb.append(runText(run));
-        return sb.toString();
-    }
-
-    private static String runText(XWPFRun run) {
-        String text = run.text();
-        return text == null ? "" : text;
-    }
-
-    /** 每个 run 的起始字符偏移；末尾多一个元素是整段长度，方便直接取 run 的结束位置。 */
-    private static int[] runStarts(List<XWPFRun> runs) {
-        int[] starts = new int[runs.size() + 1];
-        for (int i = 0; i < runs.size(); i++) starts[i + 1] = starts[i] + runText(runs.get(i)).length();
-        return starts;
-    }
-
-    /** 字符偏移落在第几个 run。空 run 会被跳过，落到后面第一个有文本的 run。 */
-    private static int runAt(int[] starts, int offset) {
-        int last = starts.length - 2;
-        int run = 0;
-        while (run < last && starts[run + 1] <= offset) run++;
-        return run;
     }
 
     /** 预先拷一份每个 run 的字符格式：重建前要先删 run，不能直接引用被删掉的 XML 节点。 */
@@ -671,7 +634,7 @@ public class DocTemplateRenderer {
     }
 
     private static CTRPr formattingAt(int[] starts, List<CTRPr> formats, int offset) {
-        return formattingOf(formats, runAt(starts, offset));
+        return formattingOf(formats, DocxRuns.runAt(starts, offset));
     }
 
     private static CTRPr formattingOf(List<CTRPr> formats, int run) {

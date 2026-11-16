@@ -152,6 +152,9 @@ export const previewUrl = (versionId: number | string) => `/templates/versions/$
 export const downloadUrl = (versionId: number | string) => `/templates/versions/${versionId}/download`;
 export const recordPreviewUrl = (id: number | string) => `/generate-records/${id}/preview`;
 export const recordDownloadUrl = (id: number | string) => `/generate-records/${id}/file`;
+/** 导入任务上传的原文件：预览看 inline，下载拿 attachment。 */
+export const aiImportPreviewUrl = (id: number | string) => `/ai/imports/${id}/preview`;
+export const aiImportDownloadUrl = (id: number | string) => `/ai/imports/${id}/file`;
 
 /** AI 标注是否可用。老版本 Starter 没有这个接口，取不到时按「未启用」处理。 */
 export async function fetchAiStatus(): Promise<AiStatus> {
@@ -163,7 +166,7 @@ export async function fetchAiStatus(): Promise<AiStatus> {
 }
 
 /**
- * 新建 AI 导入任务：只上传文件与命名，分析要另外点「开始导入」。
+ * 新建 AI 导入任务：上传文件与命名后立即开始后台分析。
  *
  * <p>这一步不建模板，所以分析失败不会在模板列表里留下空壳。</p>
  */
@@ -182,13 +185,9 @@ export function createAiImport(
 export const fetchAiImports = (query: string) => api<PageResult<AiImportRow>>(`/ai/imports?${query}`);
 export const fetchAiImport = (id: number | string) => api<AiImportDetail>(`/ai/imports/${id}`);
 
-/** 轮询用的轻量进度：不含计划原文，流式期间每秒拉一次也不重。 */
+/** 轮询用的轻量进度：只带状态、阶段与思维链，流式期间每秒拉一次也不重。 */
 export const fetchAiImportProgress = (id: number | string) =>
   api<AiImportProgress>(`/ai/imports/${id}/progress`);
-
-/** 开始导入：进队列后立即返回，进度靠轮询详情。 */
-export const startAiImport = (id: number | string) =>
-  api<AiImportDetail>(`/ai/imports/${id}/start`, { method: 'POST' });
 
 export const cancelAiImport = (id: number | string) =>
   api<AiImportDetail>(`/ai/imports/${id}/cancel`, { method: 'POST' });

@@ -54,7 +54,7 @@ public class DocTemplateAnnotateController {
                                           @RequestBody DocTemplateMarkPlan plan) throws Exception {
         byte[] bytes = annotate.preview(id, plan, mode);
         long versionId = templates.currentVersionId(id);
-        return DocTemplateTemplateController.attachment(bytes, templates.currentFileName(id),
+        return DocTemplateFileResponses.attachment(bytes, templates.currentFileName(id),
                 templates.versionContentType(versionId));
     }
 

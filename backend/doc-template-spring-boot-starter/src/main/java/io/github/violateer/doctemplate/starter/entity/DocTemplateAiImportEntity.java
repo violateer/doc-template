@@ -20,7 +20,7 @@ public class DocTemplateAiImportEntity {
     private String status;
     private String stage;
     private Long templateId;
-    /** 模型给出的计划原文（JSON），详情页可改；列表查询不读这一列。 */
+    /** 模型给出的计划原文（JSON），只落库用于排查；列表查询不读这一列。 */
     private String planJson;
     private String errorMessage;
     private String createBy;

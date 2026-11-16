@@ -1,5 +1,6 @@
 package io.github.violateer.doctemplate.starter.annotate;
 
+import io.github.violateer.doctemplate.starter.support.DocxRuns;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.DataFormatter;
@@ -36,7 +37,8 @@ import java.util.Set;
  * <p>写入内容均为现有渲染器已支持的语法，不引入新方言：</p>
  *
  * <ul>
- *   <li>值：{@code ${块.字段}}；落在循环行/区域里时写短名 {@code ${字段}}（取当前行）；</li>
+ *   <li>值：{@code ${块.字段}}；落在循环行/区域里时写短名 {@code ${字段}}（取当前行）。
+ *       字段声明了转换器时接一段转换链，例如 {@code ${main.report_date|date(pattern=yyyy年M月d日)}}；</li>
  *   <li>行内循环：行首格 {@code {{#each 块}}}、行尾格 {@code {{/each}}}，两个标记同一行；</li>
  *   <li>区域循环：区域前、区域后各插一行，分别放 {@code {{#each 块}}} 与 {@code {{/each}}}；</li>
  *   <li>竖向合并：{@code merge=1,2}、{@code by=字段}，原样透传。</li>
@@ -109,7 +111,7 @@ public class DocTemplateAnnotator {
         for (DocTemplateMarkPlan.Mark mark : plan.marks()) {
             if (!"value".equals(mark.kind())) continue;
             DocTemplateMarkPlan.At at = mark.at();
-            String token = "${" + mark.block() + "." + mark.field() + "}";
+            String token = token(plan, mark.block(), mark.field(), false);
             if (at.table() != null) {
                 LoopRange range = find(loops, null, at.table(), at.row());
                 if (range != null) {
@@ -122,7 +124,7 @@ public class DocTemplateAnnotator {
                                 + " 是样例数据行（第 " + range.from() + " 到 " + range.to()
                                 + " 行），落笔后会整行删掉，只留第 " + range.from() + " 行当模板行；"
                                 + "请把这一格的标记改到第 " + range.from() + " 行");
-                    token = "${" + mark.field() + "}";
+                    token = token(plan, mark.block(), mark.field(), true);
                 }
             }
             if (at.paragraph() != null) {
@@ -360,7 +362,7 @@ public class DocTemplateAnnotator {
             if (!"value".equals(mark.kind())) continue;
             DocTemplateMarkPlan.At at = mark.at();
             Sheet sheet = sheet(workbook, at.sheet());
-            String token = "${" + mark.block() + "." + mark.field() + "}";
+            String token = token(plan, mark.block(), mark.field(), false);
             LoopRange range = find(loops, at.sheet(), null, at.row());
             if (range != null) {
                 if (!range.block().equals(mark.block()))
@@ -369,7 +371,7 @@ public class DocTemplateAnnotator {
                 if (!range.region() && at.row() != range.from())
                     throw new IllegalArgumentException(where(sheet.getSheetName(), at.row(), at.cell())
                             + " 是样例数据行，标记应当归到模板行第 " + range.from() + " 行");
-                token = "${" + mark.field() + "}";
+                token = token(plan, mark.block(), mark.field(), true);
             }
             Row row = row(sheet, at);
             Cell cell = row.getCell(at.cell());
@@ -621,6 +623,27 @@ public class DocTemplateAnnotator {
                 .thenComparing(RowOp::sheet, Comparator.nullsFirst(Comparator.naturalOrder()))
                 .thenComparing(RowOp::row, Comparator.reverseOrder()));
         return ops;
+    }
+
+    /**
+     * 占位符文本：{@code ${块.字段}} 或循环行里的短名 {@code ${字段}}，后面接该字段的转换链。
+     *
+     * <p>转换链来自计划里的字段级配置，例如 {@code ${main.report_date|date(pattern=yyyy年M月d日)}}。
+     * 字段一定存在 —— {@link DocTemplateMarkPlan#validate()} 已经把指向不存在字段的标记拒掉了。</p>
+     */
+    private static String token(DocTemplateMarkPlan plan, String block, String field, boolean shortName) {
+        String head = shortName ? field : block + "." + field;
+        return "${" + head + chain(plan, block, field) + "}";
+    }
+
+    private static String chain(DocTemplateMarkPlan plan, String block, String field) {
+        for (DocTemplateMarkPlan.Block candidate : plan.blocks()) {
+            if (!candidate.code().equals(block)) continue;
+            for (DocTemplateMarkPlan.Field candidateField : candidate.fields()) {
+                if (candidateField.field().equals(field)) return DocTemplateFieldConverters.chain(candidateField);
+            }
+        }
+        return "";
     }
 
     private static void replace(XWPFParagraph paragraph, DocTemplateMarkPlan.Mark mark, String token,

@@ -140,7 +140,6 @@ public class DocTemplateAnnotateService {
         result.put("blocks", verified.blocks());
         result.put("placeholders", new ArrayList<>(verified.placeholders()));
         result.put("unbound", verified.unbound());
-        result.put("suggestions", suggestions(plan));
         result.put("warnings", verified.warnings());
         result.put("ignored", plan.ignore());
         result.put("output_bytes", verified.outputBytes());
@@ -237,7 +236,6 @@ public class DocTemplateAnnotateService {
         result.put("blocks", created);
         result.put("placeholders", new ArrayList<>(verified.placeholders()));
         result.put("unbound", verified.unbound());
-        result.put("suggestions", suggestions(plan));
         result.put("warnings", verified.warnings());
         return result;
     }
@@ -288,43 +286,6 @@ public class DocTemplateAnnotateService {
             throw new IllegalArgumentException("标记指向的块 " + mark.block() + " 没有定义；blocks 里现有的块编码是 "
                     + String.join("、", known.values()));
         }
-    }
-
-    /**
-     * 值转换建议：只提一句，不自动写进数据块。
-     *
-     * <p>自动写等于把格式强加给用户（{@code number} 转换器会统一小数位），而这里只是从几个样例值猜的；
-     * 猜错了改回来比重配一遍还麻烦。所以给建议、给原因，改不改由人定。</p>
-     */
-    private static List<Map<String, Object>> suggestions(DocTemplateMarkPlan plan) {
-        List<Map<String, Object>> result = new ArrayList<>();
-        for (DocTemplateMarkPlan.Block block : plan.blocks()) {
-            for (DocTemplateMarkPlan.Field field : block.fields()) {
-                String converter = suggestedConverter(field);
-                if (converter == null) continue;
-                Map<String, Object> item = new LinkedHashMap<>();
-                item.put("block", block.code());
-                item.put("field", field.field());
-                item.put("converter", converter);
-                item.put("reason", "number".equals(converter)
-                        ? "样例值带千分位、货币符号或百分号，建议给这个字段加 number 转换器统一格式"
-                        : "样例日期不是 yyyy-MM-dd 写法，建议给这个字段加 date 转换器统一格式");
-                result.add(item);
-            }
-        }
-        return result;
-    }
-
-    private static String suggestedConverter(DocTemplateMarkPlan.Field field) {
-        for (String sample : field.samples()) {
-            if (sample == null || sample.isBlank()) continue;
-            String text = sample.trim();
-            if ("number".equals(field.type())
-                    && text.matches(".*[,\\s¥￥$%].*")) return "number";
-            if ("date".equals(field.type())
-                    && text.matches(".*\\d{4}\\s*[年/.-]\\s*\\d{1,2}\\s*[月/.-].*")) return "date";
-        }
-        return null;
     }
 
     /**

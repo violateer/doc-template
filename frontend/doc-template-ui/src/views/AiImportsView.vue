@@ -15,7 +15,7 @@ import {
   useMessage
 } from 'naive-ui';
 import { AddOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5';
-import { api, cancelAiImport, deleteAiImport, fetchAiImports, rerunAiImport, startAiImport } from '../api';
+import { api, cancelAiImport, deleteAiImport, fetchAiImports, rerunAiImport } from '../api';
 import type { AiImportDetail, AiImportRow } from '../types';
 import { aiStatusMeta, formatElapsed, stageLabel, stageProgress } from '../aiImport';
 import { batchDeleteSummary, confirmDelete, formatTime, isInteractiveClick } from '../utils';
@@ -27,10 +27,10 @@ import AiImportModal from '../components/AiImportModal.vue';
 import AiImportDetailModal from '../components/AiImportDetailModal.vue';
 
 /**
- * AI 导入任务列表：上传建任务 → 点「开始导入」后台执行 → 详情里确认计划并生成模板。
+ * AI 导入任务列表：上传即开始分析，完成后由后台建好模板与数据块。
  *
  * <p>分析要几十秒到几分钟，所以列表只显示状态与当前阶段，细节交给详情弹窗；
- * 有任务在执行时列表每 3 秒刷新一次，全部进入终态就停。</p>
+ * 有任务在执行时列表自动刷新，全部进入终态就停。</p>
  */
 const message = useMessage();
 const dialog = useDialog();
@@ -75,7 +75,7 @@ const pagination = reactive({
 });
 
 let pollTimer: ReturnType<typeof setTimeout> | null = null;
-/** 刚点过开始 / 重新分析：这段时间里 PENDING 也算「在动」，列表要继续拉 */
+/** 刚提交过（新建或重新分析）：这段时间里 PENDING 也算「在动」，列表要继续拉 */
 const watching = ref(false);
 
 function stopPolling() {
@@ -104,7 +104,7 @@ async function load(silent = false) {
       await load(silent);
       return;
     }
-    // 有任务在跑就轮询；刚点过开始的那几秒任务还是 PENDING，也要继续拉，否则只能手动刷新
+    // 有任务在跑就轮询；刚提交的那几秒任务还是 PENDING，也要继续拉，否则只能手动刷新
     const busy = rows.value.some(
       (row) => row.status === 'RUNNING' || (watching.value && row.status === 'PENDING')
     );
@@ -152,6 +152,8 @@ function openDetail(row: AiImportRow) {
 
 function onCreated(task: AiImportDetail) {
   pagination.page = 1;
+  // 创建即执行：后台线程接手的这一小段任务还是 PENDING，列表要继续拉才看得到进度
+  watching.value = true;
   void load();
   openDetail(task as AiImportRow);
 }
@@ -159,17 +161,6 @@ function onCreated(task: AiImportDetail) {
 function openTemplate(id: number) {
   detailShow.value = false;
   void router.push({ path: '/templates', query: { open: String(id) } });
-}
-
-async function start(row: AiImportRow) {
-  try {
-    await startAiImport(row.id);
-    watching.value = true;
-    message.success('已开始，后台分析中');
-    await load();
-  } catch (e: any) {
-    message.error(e.message);
-  }
 }
 
 /**
@@ -354,9 +345,7 @@ const columns = [
     fixed: 'right' as const,
     render: (row: AiImportRow) => {
       const actions: RowAction[] = [];
-      if (row.status === 'PENDING') {
-        actions.push({ label: '开始导入', tone: 'primary', onClick: () => void start(row) });
-      } else if (row.status !== 'RUNNING') {
+      if (row.status !== 'PENDING' && row.status !== 'RUNNING') {
         actions.push({ label: '重新分析', tone: 'warning', onClick: () => rerun(row) });
       }
       if (row.status === 'PENDING' || row.status === 'RUNNING') {

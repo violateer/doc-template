@@ -140,17 +140,17 @@ Vite 会把构建产物输出到 Starter 的 `src/main/resources/META-INF/resour
 - `GET /api/doc-template/templates/versions/{versionId}/preview`
 - `GET /api/doc-template/templates/{id}/placeholders`
 - `GET /api/doc-template/templates/{id}/snapshot`：当前版本的结构快照（段落、表格、单元格坐标与文字），坐标一律 0 起始
-- `POST /api/doc-template/templates/{id}/annotate/check`：只校验不落库——落笔 + 生成模拟 SQL + 渲染一次，返回 `{ok, blocks, placeholders, unbound, suggestions, warnings}`
+- `POST /api/doc-template/templates/{id}/annotate/check`：只校验不落库——落笔 + 生成模拟 SQL + 渲染一次，返回 `{ok, blocks, placeholders, unbound, warnings}`
 - `POST /api/doc-template/templates/{id}/annotate/preview?mode=template`：下载预览，`mode=template` 看落笔后的标记，默认看模拟数据的渲染效果
 - `POST /api/doc-template/templates/{id}/annotate`：自检通过后写新版本并按计划建数据块
 - `GET /api/doc-template/ai/status`：模型是否可用、用的哪个模型、最多试几次（不含地址与密钥）
 - `POST /api/doc-template/templates/{id}/ai/plan`：让模型读快照出计划并自检，请求体 `{"hint":"补充要求（可选）"}`
-- `POST /api/doc-template/ai/imports`：新建 AI 导入任务（multipart：文件 + 模板名 + 编码 + 补充要求），只建任务不建模板
-- `GET /api/doc-template/ai/imports`、`GET /api/doc-template/ai/imports/{id}`：任务分页列表 / 详情（状态、阶段、失败原因、计划原文、思维链）
-- `POST /api/doc-template/ai/imports/{id}/start`、`/cancel`：后台执行 / 取消；`DELETE` 删除任务（执行中的不可删，已生成的模板保留）
+- `POST /api/doc-template/ai/imports`：新建 AI 导入任务并立即开始分析（multipart：文件 + 模板名 + 编码 + 补充要求），只建任务不建模板
+- `GET /api/doc-template/ai/imports`、`GET /api/doc-template/ai/imports/{id}`：任务分页列表 / 详情（状态、阶段、失败原因、思维链）
+- `GET /api/doc-template/ai/imports/{id}/preview`、`/file`：预览 / 下载上传的原文件
+- `POST /api/doc-template/ai/imports/{id}/cancel`：取消；`DELETE` 删除任务（执行中的不可删，已生成的模板保留）
 - `POST /api/doc-template/ai/imports/{id}/rerun`：重新分析，清掉上一次结果与思维链再跑一遍；已生成模板的结果写回原模板
 - `POST /api/doc-template/ai/imports/batch-delete`：批量删除导入任务，请求体与返回结构同模板的批量删除
-- `POST /api/doc-template/ai/imports/{id}/check`、`/preview`、`/apply`：用改过的计划重新自检 / 预览 / 落库
 - `POST /api/doc-template/templates/{id}/generate`
 - `GET/POST /api/doc-template/data-blocks?templateId={id}`
 - `POST /api/doc-template/data-blocks/preview`：按请求里的配置跑一次取数（不落库），返回 `{ok,data|error,elapsed_ms}`
@@ -432,13 +432,18 @@ doc-template:
 服务端不支持流式时自动退回一次性返回（`doc-template.ai.stream: false` 可强制关闭）。确实需要厂商专有开关（关闭思考、调推理强度）时，
 用 `doc-template.ai.extra-body` 原样透传，键名和取值以服务商文档为准。
 
-管理页的「**AI 导入**」把这条链路拆成「建任务」和「执行」两步：上传只产生一条任务（不建模板），
-在列表里点「开始导入」后后台跑，列表与详情都自动刷新，能看到当前阶段与耗时，可以取消、失败后重试；
+管理页的「**AI 导入**」一步做完：上传文件、填名字与一句补充要求，提交后立刻在后台分析（不建模板），
+列表与详情都自动刷新，能看到当前阶段与耗时，可以取消、失败后重新分析；
 详情里能看每次尝试的思考过程、回答原文与失败原因，思考过程与正文边生成边刷新；顶部状态与阶段固定，滚到
-思维链时也看得见当前在哪一步。分析成功后模板、版本与数据块在后台一次建好，详情里不再提供改计划与手动保存。
+思维链时也看得见当前在哪一步。分析成功后模板、版本与数据块在后台一次建好。
 已经生成模板的任务可以「重新分析」，结果写回原模板（新增版本、重建数据块），上一轮的思维链记录一并清掉。
 任务可以单条删除，也可以勾选后批量删除：执行中的不可删，删除只清任务本身（文件与思维链），
-已经生成的模板保留。执行需要开启模型，未开启时「开始导入」会给出配置说明。
+已经生成的模板保留。执行需要开启模型，未开启时无法创建导入任务，新建弹窗会给出配置说明。
+
+文档很长、结构快照超过输入上限（`doc-template.ai.max-input-chars`）时，按段落、表格、工作表切成几片分别标注，
+再合并成一份计划并整体自检：同一个数据块按编码合并、字段按名字合并，不会因为一次装不下就丢掉后半段内容。
+字段的写法（日期格式、千分位、百分比、布尔文案、脱敏）也可以由模型在计划里直接声明，落笔时写进模板占位符，
+例如 `${report_date|date(pattern=yyyy年M月d日)}`，格式跟着模板走。
 
 ## 🧩 示例模板
 

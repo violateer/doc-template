@@ -33,10 +33,10 @@ public class DocTemplateGenerateRecordController {
         return service.generate(templateId,body,guard.currentUser());
     }
     @GetMapping("/{id}/file") public ResponseEntity<byte[]> file(@PathVariable("id") long id)throws Exception{
-        return DocTemplateTemplateController.attachment(service.recordFileBytes(id),service.recordFileName(id),service.recordContentType(id));
+        return DocTemplateFileResponses.attachment(service.recordFileBytes(id),service.recordFileName(id),service.recordContentType(id));
     }
     @GetMapping("/{id}/preview") public ResponseEntity<byte[]> preview(@PathVariable("id") long id)throws Exception{
-        return DocTemplateTemplateController.inline(service.recordFileBytes(id),service.recordFileName(id),service.recordContentType(id));
+        return DocTemplateFileResponses.inline(service.recordFileBytes(id),service.recordFileName(id),service.recordContentType(id));
     }
     @DeleteMapping("/{id}") public Map<String,Object> delete(@PathVariable("id") long id){
         service.deleteRecord(id);

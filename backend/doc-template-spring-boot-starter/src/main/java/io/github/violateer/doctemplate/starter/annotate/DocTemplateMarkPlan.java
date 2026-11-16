@@ -29,7 +29,9 @@ import java.util.regex.Pattern;
  * {
  *   "blocks": [
  *     {"code":"main","name":"检验报告主信息","shape":"object",
- *      "fields":[{"field":"report_no","label":"报告编号","type":"string","samples":["2026-0011"]}]},
+ *      "fields":[{"field":"report_no","label":"报告编号","type":"string","samples":["2026-0011"]},
+ *                {"field":"report_date","label":"报告日期","type":"date","samples":["2026年11月1日"],
+ *                 "converters":[{"type":"date","args":{"pattern":"yyyy年M月d日"}}]}]},
  *     {"code":"items","name":"检验明细","shape":"array",
  *      "fields":[{"field":"sample_no","label":"样品编号","type":"string","samples":["1#","2#"]}]}
  *   ],
@@ -144,13 +146,35 @@ public record DocTemplateMarkPlan(List<Block> blocks, List<Mark> marks, List<Ign
         }
     }
 
-    /** 一个字段。{@code samples} 直接用文档里识别到的原值，既是模拟数据，也是预览的比对基准。 */
+    /**
+     * 一个字段。{@code samples} 直接用文档里识别到的原值，既是模拟数据，也是预览的比对基准。
+     *
+     * <p>{@code converters} 是字段级格式配置（日期格式、千分位这类）。落笔时它会拼进占位符
+     * （{@code ${main.report_date|date(pattern=yyyy年M月d日)}}），所以格式跟着模板走：
+     * 导入过程中没有人看建议，直接写进去比留一句「建议加 date 转换器」有用。</p>
+     */
     @JsonIgnoreProperties(ignoreUnknown = true)
     @JsonNaming(PropertyNamingStrategies.LowerCamelCaseStrategy.class)
-    public record Field(String field, String label, String type, List<String> samples) {
+    public record Field(String field, String label, String type, List<String> samples, List<Converter> converters) {
         public Field {
             samples = samples == null ? List.of() : List.copyOf(samples);
+            converters = converters == null ? List.of() : List.copyOf(converters);
             type = type == null || type.isBlank() ? "string" : type.trim().toLowerCase(Locale.ROOT);
+        }
+    }
+
+    /**
+     * 一次转换器调用：{@code type} 是内置转换器编码，{@code args} 是它的具名参数。
+     *
+     * <p>只收参数简单的内置转换器（见 {@link DocTemplateFieldConverters}），参数走白名单校验 ——
+     * 写错的格式串会当场报错，不会原样写进模板、等到渲染时才炸。</p>
+     */
+    @JsonIgnoreProperties(ignoreUnknown = true)
+    @JsonNaming(PropertyNamingStrategies.LowerCamelCaseStrategy.class)
+    public record Converter(String type, Map<String, Object> args) {
+        public Converter {
+            type = type == null ? null : type.trim();
+            args = args == null ? Map.of() : new LinkedHashMap<>(args);
         }
     }
 
@@ -253,6 +277,7 @@ public record DocTemplateMarkPlan(List<Block> blocks, List<Mark> marks, List<Ign
                 if (!TYPES.contains(field.type()))
                     throw new IllegalArgumentException("数据块 " + code + " 的字段 " + name + " 的 type 只能是 "
                             + String.join(" / ", TYPES) + "，当前是「" + field.type() + "」");
+                DocTemplateFieldConverters.validate(code, field);
             }
         }
 

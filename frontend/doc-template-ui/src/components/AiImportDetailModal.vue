@@ -11,18 +11,27 @@ import {
   useDialog,
   useMessage
 } from 'naive-ui';
-import { cancelAiImport, fetchAiImport, fetchAiImportProgress, rerunAiImport, startAiImport } from '../api';
+import {
+  aiImportDownloadUrl,
+  aiImportPreviewUrl,
+  cancelAiImport,
+  downloadFile,
+  fetchAiImport,
+  fetchAiImportProgress,
+  rerunAiImport
+} from '../api';
 import type { AiImportDetail, AiImportProgress, AiTraceRow } from '../types';
 import { AI_STAGES, aiStatusMeta, formatElapsed, stageIndex, stageLabel } from '../aiImport';
-import { formatTime } from '../utils';
+import { fileKind, formatTime } from '../utils';
+import FilePreviewModal from './FilePreviewModal.vue';
 
 /**
  * 导入任务详情：看状态与阶段、看失败原因、看每次尝试的思维链。
  *
  * <p>执行期间每秒拉一次详情，进入终态就停 —— 不引 SSE / WebSocket，
- * 一次导入最多几分钟，轮询的代价远小于多一套长连接。点「开始导入 / 重新分析」之后
- * 后台线程还没接手时任务仍是 {@code PENDING}，所以这一小段也要继续拉，
- * 否则页面会停在「待开始」，只能靠手动刷新才看到进度。</p>
+ * 一次导入最多几分钟，轮询的代价远小于多一套长连接。刚创建或刚点过「重新分析」时
+ * 后台线程还没接手、任务仍是 {@code PENDING}，所以这一小段也要继续拉，
+ * 否则页面会停在「等待执行」，只能靠手动刷新才看到进度。</p>
  */
 const props = defineProps<{ show: boolean; id: number | null }>();
 const emit = defineEmits<{
@@ -42,7 +51,7 @@ const visible = computed({
 const detail = ref<AiImportDetail | null>(null);
 const loading = ref(false);
 const acting = ref(false);
-/** 刚点过「开始导入 / 重新分析」，后台线程尚未接手（任务还是 PENDING） */
+/** 刚创建或刚点过「重新分析」，后台线程尚未接手（任务还是 PENDING） */
 const watching = ref(false);
 /**
  * 思维链里展开着的尝试。
@@ -285,9 +294,6 @@ const segments = computed(() => {
     return { stage, label: `${position}. ${stageLabel(stage)}`, state };
   });
 });
-const canStart = computed(
-  () => !!detail.value && !running.value && detail.value.status === 'PENDING'
-);
 const canRerun = computed(
   () =>
     !!detail.value &&
@@ -298,8 +304,6 @@ const canRerun = computed(
 const canCancel = computed(
   () => !!detail.value && (detail.value.status === 'PENDING' || detail.value.status === 'RUNNING')
 );
-/** 正文里的操作区：右上角只放重新分析与查看模板，删除只在列表页做 */
-const hasBodyActions = computed(() => canStart.value || canCancel.value);
 
 watch(
   () => [props.show, props.id] as const,
@@ -332,8 +336,7 @@ function stopPolling() {
 /**
  * 把轮询拿到的轻量进度合并进当前详情。
  *
- * <p>进度里没有计划原文，沿用上一份详情里的值；失败原因由带 error 的行现算，
- * 与后端那个查询是同一份数据。</p>
+ * <p>进度里没有失败原因汇总，由带 error 的行现算，与后端那个查询是同一份数据。</p>
  */
 function mergeProgress(progress: AiImportProgress): AiImportDetail {
   const current = detail.value;
@@ -346,7 +349,7 @@ function mergeProgress(progress: AiImportProgress): AiImportDetail {
       error: String(trace.error),
       elapsed_ms: trace.elapsed_ms ?? 0
     }));
-  const base = current ?? ({ plan_json: null } as unknown as AiImportDetail);
+  const base = current ?? ({ stages: [], traces: [] } as unknown as AiImportDetail);
   return { ...base, ...progress, traces, failures };
 }
 
@@ -382,7 +385,7 @@ async function load(id: number, silent = false) {
     if (data.status === 'SUCCEEDED' || data.status === 'FAILED' || data.status === 'CANCELED') {
       watching.value = false;
     }
-    // 执行中要拉；刚点过开始、后台还没接手的 PENDING 也要拉。
+    // 执行中要拉；刚提交、后台还没接手的 PENDING 也要拉。
     // 一秒一次：流式内容每 800ms 落一次库，这个节奏能看出内容在长，又不至于把请求打满。
     if (data.status === 'RUNNING' || (data.status === 'PENDING' && watching.value)) {
       pollTimer = setTimeout(() => void load(id, true), 1000);
@@ -401,22 +404,6 @@ async function load(id: number, silent = false) {
     }
   } finally {
     if (!silent) loading.value = false;
-  }
-}
-
-async function start() {
-  if (!detail.value) return;
-  acting.value = true;
-  try {
-    await startAiImport(detail.value.id);
-    watching.value = true;
-    message.success('已开始，后台分析中');
-    await load(detail.value.id);
-    emit('changed');
-  } catch (e: any) {
-    message.error(e.message);
-  } finally {
-    acting.value = false;
   }
 }
 
@@ -481,6 +468,22 @@ function openTemplate() {
   if (detail.value?.template_id) emit('open-template', detail.value.template_id);
 }
 
+/** 原文件预览：复用模板预览那套弹窗（DOCX 走 docx-preview，XLSX 走 SheetJS）。 */
+const previewVisible = ref(false);
+const previewSrc = computed(() => (detail.value ? aiImportPreviewUrl(detail.value.id) : ''));
+const downloadSrc = computed(() => (detail.value ? aiImportDownloadUrl(detail.value.id) : ''));
+/** 卡片左侧的类型标识：docx 蓝、xlsx 绿，和列表里看到的文件类型一致 */
+const fileIconKind = computed(() => fileKind(detail.value?.file_name));
+
+async function downloadOriginal() {
+  if (!detail.value) return;
+  try {
+    await downloadFile(aiImportDownloadUrl(detail.value.id), detail.value.file_name);
+  } catch (e: any) {
+    message.error(e.message);
+  }
+}
+
 function traceTitle(trace: AiTraceRow) {
   const parts = [`第 ${trace.attempt} 次`, stageLabel(trace.stage)];
   if (trace.elapsed_ms !== null) parts.push(formatElapsed(trace.elapsed_ms));
@@ -505,6 +508,16 @@ function traceChars(trace: AiTraceRow) {
   >
     <template #header-extra>
       <div class="head-actions">
+        <NButton
+          v-if="canCancel"
+          size="tiny"
+          secondary
+          type="error"
+          :loading="acting"
+          @click="cancel"
+        >
+          取消
+        </NButton>
         <NButton
           v-if="canRerun"
           size="tiny"
@@ -552,18 +565,36 @@ function traceChars(trace: AiTraceRow) {
           {{ detail.error_message }}
         </NAlert>
 
-        <div v-if="hasBodyActions" class="detail-actions">
-          <NButton v-if="canStart" type="primary" size="small" :loading="acting" @click="start">
-            开始导入
-          </NButton>
-          <NButton v-if="canCancel" size="small" :loading="acting" @click="cancel">取消</NButton>
-        </div>
-
-        <div class="detail-grid">
-          <span>模板名称：{{ detail.template_name }}</span>
-          <span>模板编码：{{ detail.template_code }}</span>
-          <span>文件类型：{{ detail.file_type }}</span>
-          <span>发起人：{{ detail.create_by ?? '-' }}</span>
+        <div class="info-card">
+          <div class="info-file">
+            <span class="file-badge" :class="`is-${fileIconKind}`">{{ detail.file_type }}</span>
+            <div class="file-meta">
+              <div class="file-name" :title="detail.file_name">{{ detail.file_name }}</div>
+              <div class="file-sub">上传的原文件</div>
+            </div>
+          </div>
+          <div class="info-grid">
+            <div class="info-item">
+              <span class="info-label">模板名称</span>
+              <span class="info-value" :title="detail.template_name">{{ detail.template_name }}</span>
+            </div>
+            <div class="info-item">
+              <span class="info-label">模板编码</span>
+              <code class="info-code">{{ detail.template_code }}</code>
+            </div>
+            <div class="info-item">
+              <span class="info-label">发起人</span>
+              <span class="info-value">{{ detail.create_by ?? '-' }}</span>
+            </div>
+            <div class="info-item">
+              <span class="info-label">文件类型</span>
+              <span class="info-value">{{ detail.file_type }}</span>
+            </div>
+          </div>
+          <div class="info-actions">
+            <NButton size="small" secondary type="primary" @click="previewVisible = true">预览原文件</NButton>
+            <NButton size="small" secondary @click="downloadOriginal">下载原文件</NButton>
+          </div>
         </div>
         <div v-if="detail.hint" class="detail-hint">补充要求：{{ detail.hint }}</div>
 
@@ -615,6 +646,14 @@ function traceChars(trace: AiTraceRow) {
       </NSpace>
     </template>
   </NModal>
+
+  <!-- 原文件预览：与模板预览共用同一个弹窗组件，DOCX / XLSX 都在浏览器内渲染 -->
+  <FilePreviewModal
+    v-model:show="previewVisible"
+    :src="previewSrc"
+    :download-src="downloadSrc"
+    :filename="detail?.file_name ?? ''"
+  />
 </template>
 
 <style scoped>
@@ -720,22 +759,125 @@ function traceChars(trace: AiTraceRow) {
     animation: none;
   }
 }
-.detail-actions {
+/* 文件信息卡：左边原文件、中间模板信息、右边预览与下载。
+   原来是一行四个「键：值」，扫读时找不到重点；这里把文件名单独提出来，
+   其余四项按标签 + 值的两列网格排，编码用等宽字体标出来 */
+.info-card {
   display: flex;
-  flex-wrap: wrap;
-  gap: 8px;
-  margin-bottom: 12px;
+  align-items: center;
+  gap: 16px;
+  margin-top: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius-card);
+  background: linear-gradient(180deg, #fbfdff 0%, var(--panel) 100%);
+  box-shadow: var(--shadow-rest);
 }
-.detail-grid {
+.info-file {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 10px;
+}
+/* 类型标识：XLSX 绿、DOCX 蓝，颜色只用来区分格式，不承担状态含义 */
+.file-badge {
   display: grid;
-  grid-template-columns: repeat(2, minmax(0, 1fr));
-  gap: 4px 16px;
-  color: #4a5563;
+  flex: none;
+  width: 40px;
+  height: 40px;
+  place-items: center;
+  border-radius: 10px;
+  background: var(--primary);
+  color: #fff;
+  font-size: 11px;
+  font-weight: 700;
+  letter-spacing: 0.3px;
+}
+.file-badge.is-xlsx {
+  background: #0f9d58;
+}
+.file-badge.is-docx {
+  background: var(--primary);
+}
+.file-badge.is-pdf {
+  background: var(--danger);
+}
+.file-badge.is-other {
+  background: var(--text-faint);
+}
+.file-meta {
+  min-width: 0;
+}
+.file-name {
+  max-width: 220px;
+  overflow: hidden;
+  color: var(--text-strong);
   font-size: 13px;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.file-sub {
+  color: var(--text-faint);
+  font-size: 12px;
+}
+.info-grid {
+  display: grid;
+  flex: 1;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 8px 18px;
+  min-width: 0;
+}
+.info-item {
+  display: flex;
+  min-width: 0;
+  flex-direction: column;
+  gap: 2px;
+}
+.info-label {
+  color: var(--text-faint);
+  font-size: 11px;
+  letter-spacing: 0.2px;
+}
+.info-value {
+  overflow: hidden;
+  color: var(--text-strong);
+  font-size: 13px;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.info-code {
+  align-self: flex-start;
+  padding: 1px 6px;
+  border-radius: 6px;
+  background: var(--primary-tint);
+  color: var(--primary);
+  font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+  font-size: 12px;
+}
+.info-actions {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: 6px;
+}
+@media (max-width: 720px) {
+  .info-card {
+    flex-wrap: wrap;
+  }
+  .info-grid {
+    grid-template-columns: minmax(0, 1fr);
+  }
+  .info-actions {
+    width: 100%;
+    flex-direction: row;
+  }
 }
 .detail-hint {
-  margin-top: 6px;
-  color: #6b7785;
+  margin-top: 8px;
+  padding-left: 10px;
+  border-left: 2px solid var(--divider);
+  color: var(--text-muted);
   font-size: 13px;
 }
 .section-title {

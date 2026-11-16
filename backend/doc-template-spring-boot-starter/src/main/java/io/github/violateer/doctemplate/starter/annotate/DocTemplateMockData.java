@@ -24,7 +24,13 @@ public final class DocTemplateMockData {
 
     /** 数字字面量的判定：带千分位、货币符号、百分号的样例值一律按文本处理，保留预览中的原始形态。 */
     private static final Pattern NUMERIC = Pattern.compile("^-?\\d+(\\.\\d+)?$");
-    private static final int MAX_ROWS = 5;
+    /**
+     * 模拟数据最多几行。
+     *
+     * <p>与提示词里 {@code samples} 的上限保持一致：模型按原文样例行数给样例值，这里就能原样铺成同样条数的
+     * 模拟数据，预览时条数与原文对得上。再多的行对预览没有意义，只会把 SQL 撑长。</p>
+     */
+    public static final int MAX_ROWS = 5;
 
     private DocTemplateMockData() {
     }

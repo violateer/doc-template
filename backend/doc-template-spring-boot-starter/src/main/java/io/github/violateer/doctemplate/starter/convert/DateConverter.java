@@ -13,6 +13,7 @@ import java.time.ZoneId;
 import java.time.ZonedDateTime;
 import java.time.format.DateTimeFormatter;
 import java.time.format.DateTimeParseException;
+import java.time.temporal.ChronoField;
 import java.time.temporal.TemporalAccessor;
 import java.util.Date;
 import java.util.List;
@@ -86,12 +87,24 @@ final class DateConverter implements DocTemplateValueConverter {
         }
         for (DateTimeFormatter input : INPUTS) {
             try {
-                TemporalAccessor parsed = input.parse(text);
-                return LocalDateTime.from(parsed);
+                return toDateTime(input.parse(text));
             } catch (RuntimeException ignored) {
                 // 换下一个格式
             }
         }
         return null;
+    }
+
+    /**
+     * 把解析结果补成 {@link LocalDateTime}。
+     *
+     * <p>只有日期的写法（{@code 2026-11-01}、{@code 20261101}）解析出来没有时间字段，
+     * 直接 {@code LocalDateTime.from} 会抛「无法取得 LocalTime」—— Provider 把日期当字符串给回来时
+     * 就会走到这里。日期补成当天零点，只有时间的补成纪元日。</p>
+     */
+    private static LocalDateTime toDateTime(TemporalAccessor parsed) {
+        if (parsed.isSupported(ChronoField.HOUR_OF_DAY)) return LocalDateTime.from(parsed);
+        if (parsed.isSupported(ChronoField.DAY_OF_MONTH)) return LocalDate.from(parsed).atStartOfDay();
+        return LocalDateTime.of(LocalDate.EPOCH, LocalTime.from(parsed));
     }
 }

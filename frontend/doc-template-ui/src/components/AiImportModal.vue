@@ -19,9 +19,9 @@ import { createAiImport, fetchAiStatus } from '../api';
 import type { AiImportDetail, AiStatus } from '../types';
 
 /**
- * 新建 AI 导入任务：只上传文件、填名称与补充要求。
+ * 新建 AI 导入任务：上传文件、填名称与补充要求，提交后立即开始分析。
  *
- * <p>上传不再建模板 —— 只产生一条任务，真正消耗模型调用的是详情里的「开始导入」。
+ * <p>上传不建模板 —— 只产生一条任务，分析成功后由后台一次建好模板与数据块。
  * 分析失败时模板列表不会多出一个只有文件的空壳。</p>
  */
 const props = defineProps<{ show: boolean }>();
@@ -43,7 +43,9 @@ const hint = ref('');
 const saving = ref(false);
 
 const aiEnabled = computed(() => aiStatus.value?.enabled === true);
-const canSubmit = computed(() => !!file.value && !!form.value.name.trim() && !saving.value);
+const canSubmit = computed(
+  () => aiEnabled.value && !!file.value && !!form.value.name.trim() && !saving.value
+);
 
 watch(
   () => props.show,
@@ -87,7 +89,7 @@ async function submit() {
       hint: hint.value.trim()
     });
     emit('created', created);
-    message.success('任务已创建，点「开始导入」后在后台分析');
+    message.success('已提交，后台分析中');
     visible.value = false;
   } catch (e: any) {
     message.error(e.message);
@@ -102,7 +104,7 @@ async function submit() {
     <NAlert v-if="aiStatus && !aiEnabled" type="warning" :bordered="false" style="margin-bottom: 14px">
       AI 标注未启用。配置 <code>doc-template.ai</code> 下的 <code>enabled</code>、<code>base-url</code>、
       <code>api-key</code>、<code>model</code> 后重启；或注册 <code>DocTemplateAiClient</code> Bean 接管模型调用。
-      当前可以先上传任务，等开启后再执行。
+      未启用时无法创建导入任务。
     </NAlert>
 
     <NUpload :default-upload="false" :max="1" accept=".docx,.xlsx" @change="onFileChange">

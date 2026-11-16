@@ -24,6 +24,10 @@ import java.util.Map;
  * 把表头也标了 —— 这些它看到错误信息就能自己改对。而渲染器的报错带行号/段号，是最有效的信号。
  * 反过来，一次就报错给用户看，用户除了「重试」也没别的选择。</p>
  *
+ * <p><b>长文档分片</b>：快照超过 {@code max-input-chars} 时按段落 / 表格 / 工作表切成几片
+ * （见 {@link DocTemplateAiChunks}），每片各走一遍上面的尝试循环，最后合并成一份计划再整体自检。
+ * 以前是超限就从末尾丢内容，丢掉的表格不会出现在模板里，而页面上看不出来 —— 这比多花几次调用糟得多。</p>
+ *
  * <p>全部尝试都失败时返回 {@code ok=false} 而不是抛异常：这是「模型没给出可用计划」，
  * 不是「接口出错了」，页面应该把每次的原因列出来，让人决定是补提示词还是自己手写计划。</p>
  *
@@ -100,6 +104,19 @@ public class DocTemplateAiPlanner {
                           Integer completionTokens, long elapsedMs, String error) {
     }
 
+    /**
+     * 一次出计划的上下文。
+     *
+     * <p>尝试序号与失败清单要跨片连续：页面上看到的是「第 1、2、3 次」，不该每一片都从 1 重新数。</p>
+     */
+    private record Run(DocTemplateAnnotateService.Source source, List<Map<String, Object>> failures, int[] attempts,
+                       Listener listener, int maxTokens, long started) {
+    }
+
+    /** 一片的成果：计划 + 这一片的自检结果。 */
+    private record PartResult(DocTemplateMarkPlan plan, Map<String, Object> check) {
+    }
+
     public boolean available() {
         return client != null;
     }
@@ -136,50 +153,98 @@ public class DocTemplateAiPlanner {
             throw new IllegalArgumentException("AI 标注未启用：设置 doc-template.ai.enabled=true 并配好 base-url、"
                     + "api-key、model，或者自己注册一个 DocTemplateAiClient Bean");
         }
-        Listener progress = listener == null ? Listener.NONE : listener;
-        int attempts = attempts();
-        List<Map<String, Object>> failures = new ArrayList<>();
-        String feedback = null;
-        String lastError = null;
         // 输出上限一次给足：推理模型的思考也计入这里，从小往上涨每涨一档都要先跑满一次超时才失败
-        int maxTokens = config.getMaxTokens();
-        long started = System.currentTimeMillis();
+        Run run = new Run(source, new ArrayList<>(), new int[]{0},
+                listener == null ? Listener.NONE : listener, config.getMaxTokens(), System.currentTimeMillis());
 
-        progress.stage(DocTemplateAiStage.SNAPSHOT);
-        String snapshotJson = snapshotJson(source);
+        run.listener().stage(DocTemplateAiStage.SNAPSHOT);
+        DocTemplateSnapshot snapshot = annotate.readSnapshot(source.bytes(), source.fileType());
+        List<DocTemplateAiChunks.Part> parts = DocTemplateAiChunks.split(snapshot, maxInputChars());
+        if (parts.isEmpty()) {
+            throw new IllegalArgumentException("文档里没有可标注的内容：没有非空段落、表格或工作表，"
+                    + "检查文件是否为空壳或只有图片");
+        }
+        if (parts.size() > 1)
+            log.info("文档结构超过 {} 字符，按 {} 片分别出计划", maxInputChars(), parts.size());
 
-        for (int attempt = 1; attempt <= attempts; attempt++) {
+        List<DocTemplateMarkPlan> plans = new ArrayList<>();
+        Map<String, Object> check = null;
+        for (int i = 0; i < parts.size(); i++) {
+            PartResult part = planPart(parts.get(i), i + 1, parts.size(), hint, run);
+            if (part == null) return failure(i + 1, parts, run);
+            plans.add(part.plan());
+            check = part.check();
+        }
+
+        DocTemplateMarkPlan plan = plans.get(0);
+        List<String> mergeWarnings = new ArrayList<>();
+        if (plans.size() > 1) {
+            plan = DocTemplateAiChunks.merge(plans, mergeWarnings);
+            check = mergedCheck(plan, mergeWarnings, run);
+            if (check == null) return mergeFailure(plan, parts, run);
+        }
+
+        log.info("出计划通过：{} 片，{} 个块，{} 条标记", parts.size(), plan.blocks().size(), plan.marks().size());
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", true);
+        result.put("attempt", run.attempts()[0]);
+        result.put("attempts", run.attempts()[0]);
+        result.put("parts", parts.size());
+        result.put("model", config.getModel());
+        result.put("elapsed_ms", elapsed(run.started()));
+        result.put("plan", plan.toMap());
+        // 自检结果平铺进来：块清单、占位符、没绑上的占位符、告警、产出大小，页面直接照着渲染
+        result.putAll(check);
+        result.put("ok", true);
+        return result;
+    }
+
+    /**
+     * 一片的「调模型 → 解析 → 校验 → 自检」循环。
+     *
+     * @param index 第几片（1 起始），只用于提示词与失败原因
+     * @return 这一片通过时的计划与自检结果；试满次数仍不通过时返回 {@code null}，失败原因已记进 {@code run}
+     */
+    private PartResult planPart(DocTemplateAiChunks.Part part, int index, int total, String hint, Run run)
+            throws Exception {
+        String snapshotJson = DocTemplateJson.toJson(part.snapshot());
+        String note = total == 1 ? null : chunkNote(index, total, part.label());
+        List<Map<String, Object>> failures = run.failures();
+        String feedback = null;
+
+        for (int local = 0; local < attempts(); local++) {
+            int attempt = ++run.attempts()[0];
             long attemptStarted = System.currentTimeMillis();
             String systemPrompt = DocTemplatePrompts.system();
-            String userPrompt = DocTemplatePrompts.user(snapshotJson, hint, feedback);
+            String userPrompt = DocTemplatePrompts.user(snapshotJson, hint, feedback, note);
 
-            if (progress.aborted()) throw new DocTemplateAiAbortedException();
-            progress.stage(DocTemplateAiStage.PROMPT);
-            progress.stage(DocTemplateAiStage.CALL);
+            if (run.listener().aborted()) throw new DocTemplateAiAbortedException();
+            run.listener().stage(DocTemplateAiStage.PROMPT);
+            run.listener().stage(DocTemplateAiStage.CALL);
             DocTemplateAiClient.Response response;
             try {
                 // 先建思维链行，再发请求：流式内容才有地方写进去
-                notifyStarted(progress, attempt, systemPrompt, userPrompt);
+                notifyStarted(run, attempt, systemPrompt, userPrompt);
                 response = client.complete(new DocTemplateAiClient.Request(
-                        systemPrompt, userPrompt, config.getModel(), config.getTemperature(), maxTokens),
-                        deltaOf(progress, attempt));
+                        systemPrompt, userPrompt, config.getModel(), config.getTemperature(), run.maxTokens()),
+                        deltaOf(run, attempt));
             } catch (DocTemplateAiBudgetException error) {
-                if (progress.aborted()) throw new DocTemplateAiAbortedException();
+                if (run.listener().aborted()) throw new DocTemplateAiAbortedException();
                 // 上限已经给足还被截断，说明这个模型的思考比计划本身长得多。重问是同一个请求：
                 // 上限不会再涨，只会再等一次超时，还会把剩下的尝试次数耗掉。
-                lastError = message(error);
+                String lastError = message(error);
                 failures.add(failure(attempt, DocTemplateAiStage.CALL, lastError, attemptStarted));
-                report(progress, new Attempt(attempt, DocTemplateAiStage.CALL, config.getModel(), systemPrompt,
+                report(run, new Attempt(attempt, DocTemplateAiStage.CALL, config.getModel(), systemPrompt,
                         userPrompt, null, null, null, null, elapsed(attemptStarted), lastError));
                 log.warn("第 {} 次输出被截断，停止重试：{}", attempt, lastError);
-                break;
+                return null;
             } catch (Exception error) {
                 // 流式读取被取消时抛的是 IO 异常而不是 InterruptedException，靠这个标志区分「取消」和「失败」
-                if (progress.aborted()) throw new DocTemplateAiAbortedException();
+                if (run.listener().aborted()) throw new DocTemplateAiAbortedException();
                 // 调用失败和解析失败都归到这一步：对模型而言都属于「上次输出不可用」
-                lastError = message(error);
+                String lastError = message(error);
                 failures.add(failure(attempt, DocTemplateAiStage.CALL, lastError, attemptStarted));
-                report(progress, new Attempt(attempt, DocTemplateAiStage.CALL, config.getModel(), systemPrompt,
+                report(run, new Attempt(attempt, DocTemplateAiStage.CALL, config.getModel(), systemPrompt,
                         userPrompt, null, null, null, null, elapsed(attemptStarted), lastError));
                 feedback = "上一次的输出不能用：" + lastError;
                 log.warn("第 {} 次出计划失败（调用）：{}", attempt, lastError);
@@ -190,14 +255,14 @@ public class DocTemplateAiPlanner {
             Integer promptTokens = usage == null ? null : usage.promptTokens();
             Integer completionTokens = usage == null ? null : usage.completionTokens();
 
-            progress.stage(DocTemplateAiStage.PARSE);
+            run.listener().stage(DocTemplateAiStage.PARSE);
             DocTemplateMarkPlan plan;
             try {
                 plan = DocTemplateMarkPlan.parse(response.text());
             } catch (Exception error) {
-                lastError = message(error);
+                String lastError = message(error);
                 failures.add(failure(attempt, DocTemplateAiStage.PARSE, lastError, attemptStarted));
-                report(progress, new Attempt(attempt, DocTemplateAiStage.PARSE, config.getModel(), systemPrompt,
+                report(run, new Attempt(attempt, DocTemplateAiStage.PARSE, config.getModel(), systemPrompt,
                         userPrompt, response.reasoning(), response.text(), promptTokens, completionTokens,
                         elapsed(attemptStarted), lastError));
                 feedback = "上一次的输出不能用：" + lastError;
@@ -205,13 +270,13 @@ public class DocTemplateAiPlanner {
                 continue;
             }
 
-            progress.stage(DocTemplateAiStage.VALIDATE);
+            run.listener().stage(DocTemplateAiStage.VALIDATE);
             try {
                 plan.validate();
             } catch (IllegalArgumentException error) {
-                lastError = error.getMessage();
+                String lastError = error.getMessage();
                 failures.add(failure(attempt, DocTemplateAiStage.VALIDATE, lastError, attemptStarted));
-                report(progress, new Attempt(attempt, DocTemplateAiStage.VALIDATE, config.getModel(), systemPrompt,
+                report(run, new Attempt(attempt, DocTemplateAiStage.VALIDATE, config.getModel(), systemPrompt,
                         userPrompt, response.reasoning(), response.text(), promptTokens, completionTokens,
                         elapsed(attemptStarted), lastError));
                 feedback = "计划校验没通过：" + lastError;
@@ -219,12 +284,12 @@ public class DocTemplateAiPlanner {
                 continue;
             }
 
-            progress.stage(DocTemplateAiStage.CHECK);
-            Map<String, Object> check = annotate.check(source.bytes(), source.fileType(), plan);
+            run.listener().stage(DocTemplateAiStage.CHECK);
+            Map<String, Object> check = annotate.check(run.source().bytes(), run.source().fileType(), plan);
             if (!Boolean.TRUE.equals(check.get("ok"))) {
-                lastError = String.valueOf(check.get("error"));
+                String lastError = String.valueOf(check.get("error"));
                 failures.add(failure(attempt, DocTemplateAiStage.CHECK, lastError, attemptStarted));
-                report(progress, new Attempt(attempt, DocTemplateAiStage.CHECK, config.getModel(), systemPrompt,
+                report(run, new Attempt(attempt, DocTemplateAiStage.CHECK, config.getModel(), systemPrompt,
                         userPrompt, response.reasoning(), response.text(), promptTokens, completionTokens,
                         elapsed(attemptStarted), lastError));
                 feedback = "落笔或渲染没通过：" + lastError + loopSummary(plan);
@@ -232,88 +297,114 @@ public class DocTemplateAiPlanner {
                 continue;
             }
 
-            report(progress, new Attempt(attempt, DocTemplateAiStage.CHECK, config.getModel(), systemPrompt,
+            report(run, new Attempt(attempt, DocTemplateAiStage.CHECK, config.getModel(), systemPrompt,
                     userPrompt, response.reasoning(), response.text(), promptTokens, completionTokens,
                     elapsed(attemptStarted), null));
             log.info("第 {} 次出计划通过：{} 个块，{} 条标记", attempt, plan.blocks().size(), plan.marks().size());
-            Map<String, Object> result = new LinkedHashMap<>();
-            result.put("ok", true);
-            result.put("attempt", attempt);
-            result.put("attempts", failures.size() + 1);
-            result.put("model", config.getModel());
-            result.put("elapsed_ms", System.currentTimeMillis() - started);
-            result.put("plan", plan.toMap());
-            // 自检结果平铺进来：块清单、占位符、没绑上的占位符、告警、产出大小，页面直接照着渲染
-            result.putAll(check);
-            result.put("ok", true);
-            return result;
+            return new PartResult(plan, check);
         }
+        return null;
+    }
 
+    /**
+     * 分片计划合并后的整体自检：各片各自通过，不代表合起来也成立
+     * （同一格被两片标了不同字段、块编码合并后类型冲突这类问题只在这一步暴露）。
+     *
+     * @return 自检结果；没通过时返回 {@code null}，原因已记进失败清单
+     */
+    private Map<String, Object> mergedCheck(DocTemplateMarkPlan plan, List<String> warnings, Run run) {
+        int attempt = run.attempts()[0];
+        long started = System.currentTimeMillis();
+        run.listener().stage(DocTemplateAiStage.VALIDATE);
+        Map<String, Object> check;
+        try {
+            plan.validate();
+            run.listener().stage(DocTemplateAiStage.CHECK);
+            check = annotate.check(run.source().bytes(), run.source().fileType(), plan);
+        } catch (IllegalArgumentException error) {
+            check = new LinkedHashMap<>();
+            check.put("ok", false);
+            check.put("error", error.getMessage());
+        }
+        if (!Boolean.TRUE.equals(check.get("ok"))) {
+            String error = String.valueOf(check.get("error"));
+            run.failures().add(failure(attempt, DocTemplateAiStage.CHECK, error, started));
+            log.warn("分片计划合并后自检没通过：{}", error);
+            return null;
+        }
+        // 合并时的告警并进自检告警：它们不影响落库，但都是「这里需要看一眼」的信息
+        List<String> all = new ArrayList<>(warnings);
+        if (check.get("warnings") instanceof List<?> existing) {
+            for (Object item : existing) all.add(String.valueOf(item));
+        }
+        check.put("warnings", all);
+        return check;
+    }
+
+    private Map<String, Object> failure(int index, List<DocTemplateAiChunks.Part> parts, Run run) {
+        String last = run.failures().isEmpty() ? "（没有记录）" : String.valueOf(
+                run.failures().get(run.failures().size() - 1).get("error"));
+        String where = parts.size() == 1 ? "" : "（第 " + index + "/" + parts.size() + " 片："
+                + parts.get(index - 1).label() + "）";
         Map<String, Object> result = new LinkedHashMap<>();
         result.put("ok", false);
-        result.put("error", "尝试 " + attempts + " 次仍未生成可用计划，最后一次失败原因：" + lastError);
-        result.put("attempts", failures.size());
-        result.put("failures", failures);
-        result.put("elapsed_ms", System.currentTimeMillis() - started);
+        result.put("error", "尝试 " + attempts() + " 次仍未生成可用计划" + where + "，最后一次失败原因：" + last);
+        result.put("attempts", run.attempts()[0]);
+        result.put("parts", parts.size());
+        result.put("failures", run.failures());
+        result.put("elapsed_ms", elapsed(run.started()));
+        return result;
+    }
+
+    private Map<String, Object> mergeFailure(DocTemplateMarkPlan plan, List<DocTemplateAiChunks.Part> parts, Run run) {
+        String last = run.failures().isEmpty() ? "（没有记录）" : String.valueOf(
+                run.failures().get(run.failures().size() - 1).get("error"));
+        Map<String, Object> result = new LinkedHashMap<>();
+        result.put("ok", false);
+        result.put("error", parts.size() + " 片的计划各自通过，合并后自检没通过：" + last);
+        result.put("attempts", run.attempts()[0]);
+        result.put("parts", parts.size());
+        result.put("failures", run.failures());
+        // 合并后的计划一并回显：出问题的是跨片的组合，光看分片看不出来
+        result.put("plan", plan.toMap());
+        result.put("elapsed_ms", elapsed(run.started()));
         return result;
     }
 
     /**
-     * 快照序列化成提示词里那段 JSON。
+     * 分片时附在提示词里的说明。
      *
-     * <p>超过 {@code max-input-chars} 时从末尾开始丢内容（先段落、再表格、再工作表），
-     * 而不是按字符截断 —— 截断会切出一个不合法的 JSON，模型只会更糊涂。丢过内容会加一条告警。</p>
+     * <p>三件事必须说清楚：这是整份文档的一部分（别以为文档就这么点内容）、坐标用绝对值（别自己重排）、
+     * 同一数据块在别的片里也出现时用同一个编码（合并靠编码对齐）。</p>
      */
-    private String snapshotJson(DocTemplateAnnotateService.Source source) throws Exception {
-        DocTemplateSnapshot snapshot = annotate.readSnapshot(source.bytes(), source.fileType());
-        int limit = maxInputChars();
-        String json = DocTemplateJson.toJson(snapshot);
-        if (json.length() <= limit) return json;
-
-        List<DocTemplateSnapshot.Paragraph> paragraphs = new ArrayList<>(snapshot.paragraphs());
-        List<DocTemplateSnapshot.Table> tables = new ArrayList<>(snapshot.tables());
-        List<DocTemplateSnapshot.Sheet> sheets = new ArrayList<>(snapshot.sheets());
-        List<String> warnings = new ArrayList<>(snapshot.warnings());
-        warnings.add("文档结构超过 " + limit + " 字符，末尾内容已省略，只标给到的部分");
-        while (json.length() > limit) {
-            if (!paragraphs.isEmpty()) {
-                paragraphs.remove(paragraphs.size() - 1);
-            } else if (tables.size() > 1) {
-                tables.remove(tables.size() - 1);
-            } else if (sheets.size() > 1) {
-                sheets.remove(sheets.size() - 1);
-            } else {
-                break;
-            }
-            json = DocTemplateJson.toJson(new DocTemplateSnapshot(snapshot.fileType(), snapshot.coordinateBase(),
-                    paragraphs, tables, sheets, warnings));
-        }
-        log.warn("文档结构超过 {} 字符，已裁到 {} 字符", limit, json.length());
-        return json;
+    private static String chunkNote(int index, int total, String label) {
+        return "整份文档的结构超过单次输入上限，已按位置切成 " + total + " 片，这是第 " + index + " 片（"
+                + label + "）。只标注这一片里出现的段落与表格；坐标一律用快照里给出的绝对下标，不要重排。"
+                + "同一个数据块在其他片里也出现时，用同一个 code 与字段名，程序会按 code 合并。";
     }
 
-    private static void report(Listener listener, Attempt attempt) {
+    private static void report(Run run, Attempt attempt) {
         try {
-            listener.attempt(attempt);
+            run.listener().attempt(attempt);
         } catch (RuntimeException error) {
             // 记录失败不能反过来把「已经算出计划」这件事弄丢
             log.warn("写入导入任务的尝试记录失败：attempt={}", attempt.attempt(), error);
         }
     }
 
-    private void notifyStarted(Listener listener, int attempt, String systemPrompt, String userPrompt) {
+    private void notifyStarted(Run run, int attempt, String systemPrompt, String userPrompt) {
         try {
-            listener.attemptStarted(attempt, config.getModel(), systemPrompt, userPrompt);
+            run.listener().attemptStarted(attempt, config.getModel(), systemPrompt, userPrompt);
         } catch (RuntimeException error) {
             log.warn("记录导入任务的尝试开始失败：attempt={}", attempt, error);
         }
     }
 
     /** 流式回调：这里只转发，节流与落库都在监听方做；转发本身失败不能中断模型调用。 */
-    private static DocTemplateAiClient.Delta deltaOf(Listener listener, int attempt) {
+    private static DocTemplateAiClient.Delta deltaOf(Run run, int attempt) {
         return (reasoning, content) -> {
             try {
-                listener.delta(attempt, reasoning, content);
+                run.listener().delta(attempt, reasoning, content);
             } catch (RuntimeException ignored) {
                 // 过程记录是旁路，写不进去也不该把这次调用搞挂
             }

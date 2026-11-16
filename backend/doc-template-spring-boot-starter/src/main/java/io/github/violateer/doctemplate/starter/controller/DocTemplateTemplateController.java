@@ -2,14 +2,11 @@ package io.github.violateer.doctemplate.starter.controller;
 
 import io.github.violateer.doctemplate.starter.auth.DocTemplateGuard;
 import io.github.violateer.doctemplate.starter.service.DocTemplateService;
-import org.springframework.http.ContentDisposition;
-import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
 import org.springframework.http.ResponseEntity;
 import org.springframework.web.bind.annotation.*;
 import org.springframework.web.multipart.MultipartFile;
 
-import java.nio.charset.StandardCharsets;
 import java.util.List;
 import java.util.Map;
 
@@ -22,21 +19,6 @@ public class DocTemplateTemplateController {
     public DocTemplateTemplateController(DocTemplateService service, DocTemplateGuard guard) {
         this.service = service;
         this.guard = guard;
-    }
-
-    static ResponseEntity<byte[]> inline(byte[] bytes, String name, String contentType) {
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(contentType))
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.inline().filename(name, StandardCharsets.UTF_8).build().toString())
-                .header(HttpHeaders.CACHE_CONTROL, "no-store")
-                .body(bytes);
-    }
-
-    static ResponseEntity<byte[]> attachment(byte[] bytes, String name, String contentType) {
-        return ResponseEntity.ok()
-                .contentType(MediaType.parseMediaType(contentType))
-                .header(HttpHeaders.CONTENT_DISPOSITION, ContentDisposition.attachment().filename(name, StandardCharsets.UTF_8).build().toString())
-                .body(bytes);
     }
 
     /**
@@ -121,7 +103,7 @@ public class DocTemplateTemplateController {
 
     @GetMapping("/versions/{versionId}/download")
     public ResponseEntity<byte[]> download(@PathVariable("versionId") long versionId) throws Exception {
-        return attachment(service.versionFileBytes(versionId), service.versionFileName(versionId), service.versionContentType(versionId));
+        return DocTemplateFileResponses.attachment(service.versionFileBytes(versionId), service.versionFileName(versionId), service.versionContentType(versionId));
     }
 
     /**
@@ -129,7 +111,7 @@ public class DocTemplateTemplateController {
      */
     @GetMapping("/versions/{versionId}/preview")
     public ResponseEntity<byte[]> preview(@PathVariable("versionId") long versionId) throws Exception {
-        return inline(service.versionFileBytes(versionId), service.versionFileName(versionId), service.versionContentType(versionId));
+        return DocTemplateFileResponses.inline(service.versionFileBytes(versionId), service.versionFileName(versionId), service.versionContentType(versionId));
     }
 
     /**

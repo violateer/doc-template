@@ -28,7 +28,10 @@ import java.util.Set;
 import java.util.concurrent.ConcurrentHashMap;
 
 /**
- * AI 导入任务：上传只产生一条任务，分析在后台线程里跑，模板、版本、数据块在 APPLY 阶段一次建好。
+ * AI 导入任务：上传即开始分析，模板、版本、数据块在 APPLY 阶段一次建好。
+ *
+ * <p><b>为什么没有「开始导入」</b>：中间没有人看计划，多一步只会让人以为任务卡住了。
+ * 创建任务就是提交执行，详情里只剩进度、思维链、失败原因与取消 / 重试。</p>
  *
  * <p><b>为什么任务表是唯一状态源</b>：内存里只留 taskId 与正在跑的线程。进程重启后残留的
  * {@code RUNNING} 一律标失败，不尝试续跑 —— 一次导入要重跑几十秒的模型调用，续跑既不省钱也不省时间，
@@ -85,12 +88,18 @@ public class DocTemplateAiImportService {
     /* ------------------------------------------------------------ 新建与查询 */
 
     /**
-     * 新建导入任务：文件进存储，任务进表，状态 {@code PENDING}。
+     * 新建导入任务：文件进存储，任务进表，随即开始执行。
+     *
+     * <p>创建与执行是同一个动作：中间没有人看计划，多一步「开始导入」只会让人以为任务卡住了。
+     * 模型不可用时直接拒绝，不留一条永远跑不起来的任务。</p>
      *
      * <p>这一步<b>不建模板</b>：分析失败不该留下一个只有文件、没有数据块的草稿。</p>
      */
     public Map<String, Object> create(MultipartFile file, String templateName, String templateCode,
                                       String hint, String user) throws Exception {
+        if (!planner.available())
+            throw new IllegalArgumentException("AI 标注未启用：设置 doc-template.ai.enabled=true 并配好 base-url、"
+                    + "api-key、model，或者自己注册一个 DocTemplateAiClient Bean");
         if (file == null || file.isEmpty()) throw new IllegalArgumentException("请选择要上传的文件");
         String fileName = StrUtil.blankToDefault(file.getOriginalFilename(), "import");
         String ext = StrUtil.blankToDefault(FileUtil.extName(fileName), "").toLowerCase(Locale.ROOT);
@@ -131,6 +140,13 @@ public class DocTemplateAiImportService {
             throw error;
         }
         log.info("新建 AI 导入任务：id={}，file={}，{} 字节", task.getId(), fileName, bytes.length);
+        try {
+            submit(task.getId());
+        } catch (RuntimeException rejected) {
+            // 队列满时任务跑不起来，而页面已经没有「开始导入」可点，留着只会是一条永远待开始的记录
+            deleteTask(task);
+            throw rejected;
+        }
         return detail(task.getId());
     }
 
@@ -152,11 +168,15 @@ public class DocTemplateAiImportService {
         return data;
     }
 
-    /** 详情：任务本身 + 每次尝试的失败原因 + 思维链 + 阶段顺序。 */
+    /**
+     * 详情：任务本身 + 每次尝试的失败原因 + 思维链 + 阶段顺序。
+     *
+     * <p>计划原文只落库、不回显：落笔之后它就是一份中间产物，页面也没有地方能改它。
+     * 排查时直接查表。</p>
+     */
     public Map<String, Object> detail(long id) {
         DocTemplateAiImportEntity task = require(id);
         Map<String, Object> data = rowMap(task);
-        data.put("plan_json", task.getPlanJson());
         data.put("stages", STAGES);
         List<Map<String, Object>> failures = new ArrayList<>();
         for (DocTemplateAiTraceRepository.Failure failure : traces.findFailures(id)) {
@@ -173,10 +193,9 @@ public class DocTemplateAiImportService {
     }
 
     /**
-     * 轻量进度：轮询用，形状与详情一致但不带计划原文。
+     * 轻量进度：轮询用，形状与详情一致。
      *
-     * <p>流式期间页面每秒拉一次，计划原文只在上一次落库时才变，重复传没有意义；
-     * 思维链正文要跟着涨，所以保留。</p>
+     * <p>流式期间页面每秒拉一次，思维链正文要跟着涨，所以每次都取。</p>
      */
     public Map<String, Object> progress(long id) {
         DocTemplateAiImportEntity task = require(id);
@@ -186,43 +205,30 @@ public class DocTemplateAiImportService {
         return data;
     }
 
-    /** 任务文件的内容与类型：自检、预览、落笔都从它出发。 */
-    public DocTemplateAnnotateService.Source source(long id) throws Exception {
-        DocTemplateAiImportEntity task = require(id);
-        if (StrUtil.isBlank(task.getFileUrl()))
-            throw new IllegalStateException("该导入任务没有文件，请重新上传");
-        return new DocTemplateAnnotateService.Source(storage.read(task.getFileUrl()), task.getFileType());
-    }
-
-    public String fileName(long id) {
-        return require(id).getFileName();
-    }
-
-    public String contentType(long id) {
-        return "XLSX".equalsIgnoreCase(require(id).getFileType())
-                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
-                : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
-    }
-
     /* ------------------------------------------------------------ 执行 */
 
     /**
-     * 开始导入：把任务丢进队列，立即返回。
+     * 任务上传的原文件。
      *
-     * <p>状态变化由后台线程写，所以这里返回的还是 {@code PENDING}；页面靠轮询看进度。</p>
+     * @param bytes       文件内容
+     * @param name        上传时的文件名，下载时直接用它
+     * @param contentType 与文件类型对应的 MIME
      */
-    public Map<String, Object> start(long id) {
+    public record OriginalFile(byte[] bytes, String name, String contentType) {
+    }
+
+    /**
+     * 取原文件，供详情页预览与下载。
+     *
+     * <p>预览的是<b>上传的那份文件</b>，不是落笔后的模板：分析结果对不对，要拿原稿比对。
+     * 文件在任务删除时一起清掉，所以已删除的任务取不到。</p>
+     */
+    public OriginalFile originalFile(long id) throws Exception {
         DocTemplateAiImportEntity task = require(id);
-        if (!planner.available())
-            throw new IllegalArgumentException("AI 标注未启用：设置 doc-template.ai.enabled=true 并配好 base-url、"
-                    + "api-key、model，或者自己注册一个 DocTemplateAiClient Bean");
-        if ("RUNNING".equals(task.getStatus()))
-            throw new IllegalArgumentException("该任务正在执行，请等待完成或先取消");
-        if ("SUCCEEDED".equals(task.getStatus()))
-            throw new IllegalArgumentException("该任务已生成模板；重新标注请用「重新分析」，"
-                    + "结果会写回同一个模板");
-        submit(id);
-        return detail(id);
+        String contentType = "XLSX".equalsIgnoreCase(task.getFileType())
+                ? "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet"
+                : "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        return new OriginalFile(storage.read(task.getFileUrl()), task.getFileName(), contentType);
     }
 
     /**
@@ -319,47 +325,6 @@ public class DocTemplateAiImportService {
             log.warn("删除 AI 导入任务的存储对象失败：id={}，{}", id, error.getMessage());
         }
         log.info("已删除 AI 导入任务：id={}，templateId={}（模板保留）", id, task.getTemplateId());
-    }
-
-    /* ------------------------------------------------------------ 手动自检 / 预览 / 落库 */
-
-    /** 改完计划后重新自检：落笔 + 生成 SQL + 渲染一次，都在任务文件上做。 */
-    public Map<String, Object> check(long id, DocTemplateMarkPlan plan) throws Exception {
-        DocTemplateAnnotateService.Source source = source(id);
-        Map<String, Object> result = annotate.check(source.bytes(), source.fileType(), plan);
-        result.put("import_id", id);
-        return result;
-    }
-
-    /** 预览：{@code template} 看落笔后的标记，其余看模拟数据的渲染效果。 */
-    public byte[] preview(long id, DocTemplateMarkPlan plan, String mode) throws Exception {
-        DocTemplateAnnotateService.Source source = source(id);
-        return annotate.preview(source.bytes(), source.fileType(), plan, mode);
-    }
-
-    /**
-     * 手动落库：按人改过的计划建模板、版本与数据块。
-     *
-     * <p>已经生成过模板的任务不再走这里 —— 那说明用户要的是「在这个模板上重新标注」，
-     * 属于模板管理的范围，不该由导入任务再写一版。</p>
-     */
-    public Map<String, Object> apply(long id, DocTemplateMarkPlan plan) throws Exception {
-        DocTemplateAiImportEntity task = require(id);
-        Long resolved = resolveTemplateId(task);
-        if (resolved != null)
-            throw new IllegalArgumentException("该任务已生成模板（ID " + resolved
-                    + "），如需调整请在模板里重新标注");
-        if ("RUNNING".equals(task.getStatus()))
-            throw new IllegalArgumentException("该任务正在执行，请等待完成或先取消");
-        long started = System.currentTimeMillis();
-        DocTemplateAnnotateService.Source source = source(id);
-        Map<String, Object> applied = applyNewTemplate(task, source, plan);
-        long templateId = Long.parseLong(String.valueOf(applied.get("template_id")));
-        String planJson = DocTemplateJson.toJson(plan.toMap());
-        imports.updatePlan(id, planJson);
-        imports.finish(id, "SUCCEEDED", templateId, null, LocalDateTime.now(), started);
-        log.info("AI 导入任务按修改后的计划落库：id={}，templateId={}", id, templateId);
-        return detail(id);
     }
 
     /**
@@ -651,7 +616,6 @@ public class DocTemplateAiImportService {
         Map<String, Object> map = DocTemplateJson.toMap(task);
         map.remove("plan_json");
         map.put("has_file", StrUtil.isNotBlank(task.getFileUrl()));
-        map.put("can_start", !"RUNNING".equals(task.getStatus()) && !"SUCCEEDED".equals(task.getStatus()));
         // 重新分析任何不在跑的任务都能点：已生成模板的会写回原模板，其余等同于重跑一次
         map.put("can_rerun", !"RUNNING".equals(task.getStatus()));
         // 只有执行中的不能删；删任务不影响已经生成的模板

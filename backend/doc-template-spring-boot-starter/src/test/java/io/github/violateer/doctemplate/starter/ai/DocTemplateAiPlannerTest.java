@@ -105,7 +105,7 @@ class DocTemplateAiPlannerTest {
     void planSurvivesARoundTripThroughTheResponse() {
         DocTemplateMarkPlan original = new DocTemplateMarkPlan(
                 List.of(new DocTemplateMarkPlan.Block("items", "明细", "array",
-                        List.of(new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#"))))),
+                        List.of(new DocTemplateMarkPlan.Field("sample_no", "样品编号", "string", List.of("1#"), List.of())))),
                 List.of(new DocTemplateMarkPlan.Mark("loop",
                         new DocTemplateMarkPlan.At(null, null, 0, 1, 3, null, null),
                         "items", null, null, List.of(1), "sample_no", null)), List.of());
@@ -115,6 +115,44 @@ class DocTemplateAiPlannerTest {
 
         assertEquals(original, parsed, "toMap 与 parse 必须是同一套命名，否则回传的计划会丢字段");
         assertEquals(3, parsed.marks().get(0).at().rowTo());
+    }
+
+    /**
+     * 长文档：超过输入上限时按片各出一次计划，合并后仍要通过整体自检。
+     *
+     * <p>以前是超限就从末尾丢内容，丢掉的表格不会出现在模板里 —— 这条用例钉住「不再丢」。</p>
+     */
+    @Test
+    void splitsLongDocumentsAndMergesThePlans() throws Exception {
+        DocTemplateSnapshot snapshot = new DocTemplateSnapshot("DOCX", "0", List.of(), List.of(table(40)),
+                List.of(), List.of());
+        RecordingClient client = new RecordingClient(GOOD);
+        DocTemplateProperties.Ai ai = config(3);
+        // 按整份快照的四分之一切：既能切成几片，又不至于一片一行
+        ai.setMaxInputChars(io.github.violateer.doctemplate.starter.support.DocTemplateJson.toJson(snapshot).length() / 4);
+
+        Map<String, Object> result = new DocTemplateAiPlanner(new FakeAnnotate(snapshot), client, ai)
+                .plan(1L, null);
+
+        assertEquals(true, result.get("ok"), String.valueOf(result));
+        assertTrue(client.prompts.size() > 1, "超限必须切片：" + client.prompts.size());
+        assertEquals(client.prompts.size(), result.get("parts"), "片数要如实回报");
+        assertEquals(client.prompts.size(), result.get("attempts"), "每片各一次尝试");
+        assertTrue(client.prompts.get(0).contains("第 1 片"), "提示词要说清这是第几片");
+        assertTrue(client.prompts.get(1).contains("绝对下标"), "坐标必须说明是绝对值，否则模型会自己重排");
+    }
+
+    /** 40 行 3 列的表格快照。 */
+    private static DocTemplateSnapshot.Table table(int rows) {
+        List<DocTemplateSnapshot.Row> body = new ArrayList<>();
+        for (int r = 0; r < rows; r++) {
+            List<DocTemplateSnapshot.Cell> cells = new ArrayList<>();
+            for (int c = 0; c < 3; c++) {
+                cells.add(new DocTemplateSnapshot.Cell(c, 1, "值" + r + "-" + c, null, null, null));
+            }
+            body.add(new DocTemplateSnapshot.Row(r, cells));
+        }
+        return new DocTemplateSnapshot.Table(0, 3, rows, body);
     }
 
     private static DocTemplateAiPlanner planner(DocTemplateAiClient client, int maxAttempts) {
@@ -166,8 +204,17 @@ class DocTemplateAiPlannerTest {
 
     /** 只覆盖出计划用得到的几个方法：文件给固定内容，快照固定，自检就是校验。 */
     private static final class FakeAnnotate extends DocTemplateAnnotateService {
+        private final DocTemplateSnapshot snapshot;
+
         private FakeAnnotate() {
+            this(new DocTemplateSnapshot("DOCX", "0",
+                    List.of(new DocTemplateSnapshot.Paragraph(0, "报告编号：2026-0011", null, 1)),
+                    List.of(), List.of(), List.of()));
+        }
+
+        private FakeAnnotate(DocTemplateSnapshot snapshot) {
             super(null, null, null, null);
+            this.snapshot = snapshot;
         }
 
         @Override
@@ -177,9 +224,7 @@ class DocTemplateAiPlannerTest {
 
         @Override
         public DocTemplateSnapshot readSnapshot(byte[] source, String fileType) {
-            return new DocTemplateSnapshot("DOCX", "0",
-                    List.of(new DocTemplateSnapshot.Paragraph(0, "报告编号：2026-0011", null, 1)),
-                    List.of(), List.of(), List.of());
+            return snapshot;
         }
 
         @Override
