@@ -45,6 +45,8 @@
 | `tokenPrefix` | token 前缀 | `Bearer` |
 | `layout` | `full` 完整布局 / `bare` 只留内容区（无侧栏、无顶栏） | `full` |
 
+读到的 token 会先去掉首尾空白与**成对包裹的引号**再拼请求头。宿主用 `JSON.stringify` 或带序列化的存储工具写入时，取出来的值是 `"xxx"` 而不是 `xxx`，不去掉就会发成 `Authorization: Bearer "xxx"`，服务端一律判为无效 token。
+
 ### 关于左侧栏
 
 页面默认带左侧栏（品牌、模板管理 / 生成记录 / 数据字典菜单、页脚、Starter 版本号）。**直接嵌进宿主的内容区会出现两条导航**——宿主的菜单一条、这里的左侧栏一条，所以嵌入时应当传 `layout=bare`：

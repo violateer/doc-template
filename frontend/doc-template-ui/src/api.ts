@@ -79,9 +79,30 @@ function handleUnauthorized() {
   window.location.href = loginUrl.includes('?') ? `${loginUrl}&redirect=${redirect}` : `${loginUrl}?redirect=${redirect}`;
 }
 
+/**
+ * 归一化宿主存储里的 token 值。
+ *
+ * <p>宿主常用 `JSON.stringify` 或带序列化的存储工具写入，值外面会包一层引号，
+ * 取出来是 `"xxx"` 而不是 `xxx`。直接拼进请求头就变成 `Authorization: Bearer "xxx"`，
+ * 服务端一律判为无效 token，症状是「明明登录了，页面却一直 401」。</p>
+ *
+ * <p>这里去掉首尾空白与成对包裹的引号（单双引号都认，多层也去掉）；只去成对的，
+ * 避免误伤值本身。</p>
+ */
+function normalizeToken(raw: string | null): string {
+  let value = (raw ?? '').trim();
+  while (value.length >= 2) {
+    const quote = value[0];
+    if ((quote !== '"' && quote !== "'") || value[value.length - 1] !== quote) break;
+    value = value.slice(1, -1).trim();
+  }
+  return value;
+}
+
 function token(): string {
   const key = config.tokenStorageKey ?? 'token';
-  return localStorage.getItem(key) ?? localStorage.getItem('Authorization') ?? '';
+  // 指定键没有值（或归一化后为空）时才退回 Authorization 键，空串不再当有效值
+  return normalizeToken(localStorage.getItem(key)) || normalizeToken(localStorage.getItem('Authorization'));
 }
 
 function authHeaders(): Record<string, string> {

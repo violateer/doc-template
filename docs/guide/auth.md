@@ -108,6 +108,8 @@ doc-template:
 <iframe src="/doc-template/?layout=bare&tokenStorageKey=Admin-Token&tokenHeader=Authorization&tokenPrefix=Bearer"></iframe>
 ```
 
+读到的值会先去掉首尾空白与成对包裹的引号再拼请求头：宿主用 `JSON.stringify` 或带序列化的存储工具写入时，取出来是 `"xxx"`，不去掉就会发成 `Bearer "xxx"`，服务端判为无效 token。
+
 `layout=bare` 用来隐藏内嵌页的左侧栏和顶栏（嵌进宿主内容区时不加会和宿主菜单叠成两条导航），详见 [iframe 嵌入](./ui#关于左侧栏)。
 
 401 时前端可用 `DOC_TEMPLATE_CONFIG.loginUrl` 指定登录页，自动跳转并带 `redirect` 参数。
