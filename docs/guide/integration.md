@@ -57,7 +57,7 @@ DocTemplateAuthorizer docTemplateAuthorizer() {
 </template>
 ```
 
-**嵌进宿主内容区时记得加 `layout=bare`**：页面默认带左侧栏（品牌 + 菜单 + 页脚）和顶栏标题，直接嵌进来会和宿主的菜单叠成两条导航。`layout=bare` 把这两块都去掉，页面上只剩内容区，切页面由宿主的菜单改 iframe 的 hash（`#/templates`、`#/generate-records`）。不传或写 `layout=full` 就是完整布局。
+**嵌进宿主内容区时记得加 `layout=bare`**：页面默认带左侧栏（品牌 + 菜单 + 页脚）和顶栏标题，直接嵌进来会和宿主的菜单叠成两条导航。`layout=bare` 把这两块都去掉，页面上只剩内容区，切页面由宿主的菜单改 iframe 地址（`/doc-template/templates?layout=bare`、`/doc-template/generate-records?layout=bare`）。不传或写 `layout=full` 就是完整布局。
 
 内嵌前端使用同源路径，默认从 `localStorage.token` 读取 Token 并发送 `Authorization: Bearer <token>`。宿主实际使用不同 storage key / header / prefix 时，通过非敏感查询参数配置 —— **不要把 Token 本身放到 URL**。
 

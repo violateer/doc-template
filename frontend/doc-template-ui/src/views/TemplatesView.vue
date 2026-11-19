@@ -23,7 +23,7 @@ import {
   RefreshOutline,
   SearchOutline
 } from '@vicons/ionicons5';
-import { api, downloadFile, downloadUrl, previewUrl } from '../api';
+import { api, downloadFile, downloadUrl, embeddedQuery, previewUrl } from '../api';
 import type { PageResult, RecordRow, TemplateRow } from '../types';
 import { batchDeleteSummary, confirmDelete, formatTime, isInteractiveClick } from '../utils';
 import type { BatchDeleteResult } from '../utils';
@@ -362,7 +362,7 @@ async function openFromQuery() {
   } catch (e: any) {
     message.error(e.message);
   } finally {
-    await router.replace({ path: '/templates' });
+    await router.replace({ path: '/templates', query: { ...embeddedQuery } });
   }
 }
 </script>

@@ -74,7 +74,7 @@ DocTemplateAuthorizer docTemplateAuthorizer() {
 
 内嵌页面默认从 `localStorage.token` 读 Token，按 `Authorization: Bearer <token>` 发送。宿主用别的键/头/前缀时通过查询参数配置，**不要把 Token 本身放到 URL**。
 
-`layout=bare` 把内置页面的左侧栏（品牌 + 菜单 + 页脚）和顶栏标题都去掉，页面上只剩内容区。**嵌进宿主内容区时建议都带上**——不带的话宿主菜单和内置菜单会叠成两条导航。切页面由宿主的菜单负责，改 iframe 的 hash 即可：`/doc-template/?layout=bare#/templates`、`/doc-template/?layout=bare#/generate-records`。不传或 `layout=full` 保持完整布局。
+`layout=bare` 把内置页面的左侧栏（品牌 + 菜单 + 页脚）和顶栏标题都去掉，页面上只剩内容区。**嵌进宿主内容区时建议都带上**——不带的话宿主菜单和内置菜单会叠成两条导航。切页面由宿主的菜单负责，改 iframe 地址即可：`/doc-template/templates?layout=bare`、`/doc-template/generate-records?layout=bare`。不传或 `layout=full` 保持完整布局。
 
 ## 6. 代理
 

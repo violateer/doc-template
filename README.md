@@ -771,7 +771,7 @@ doc-template:
 
 ## 🔐 直接访问页面与认证
 
-后端启动后访问 `http://localhost:9150/doc-template/`。页面路由：`/doc-template/#/templates`（模板管理，数据块在模板编辑弹窗的第二个 Tab 中维护）、`/doc-template/#/generate-records`（生成记录）。如果端口不是 9150，请替换为实际端口。
+后端启动后访问 `http://localhost:9150/doc-template/`。页面路由：`/doc-template/templates`（模板管理，数据块在模板编辑弹窗的第二个 Tab 中维护）、`/doc-template/generate-records`（生成记录）。如果端口不是 9150，请替换为实际端口。
 
 ### 🧩 认证方式
 
@@ -921,7 +921,7 @@ IDEA 里把同样的参数写进 Program arguments 即可。
   <iframe src="/doc-template/?tokenStorageKey=Admin-Token&tokenHeader=Authorization&tokenPrefix=Bearer&layout=bare"></iframe>
   ```
 
-- 🖼 **嵌进内容区时加 `layout=bare`**：页面默认带左侧栏（品牌 + 菜单 + 页脚）和顶栏标题，直接嵌进宿主的内容区会和宿主的菜单叠成两条导航。`layout=bare` 把左侧栏和顶栏都去掉，页面上只剩内容区，切页面靠宿主的菜单改 iframe 的 hash 地址（`#/templates`、`#/generate-records`）；不加这个参数（或直接访问 `/doc-template/`）仍是完整布局。
+- 🖼 **嵌进内容区时加 `layout=bare`**：页面默认带左侧栏（品牌 + 菜单 + 页脚）和顶栏标题，直接嵌进宿主的内容区会和宿主的菜单叠成两条导航。`layout=bare` 把左侧栏和顶栏都去掉，页面上只剩内容区，切页面靠宿主的菜单改 iframe 地址（`/doc-template/templates?layout=bare`、`/doc-template/generate-records?layout=bare`）；不加这个参数（或直接访问 `/doc-template/`）仍是完整布局。
 
 - 🔑 **预览/下载要留意请求方式**：`/templates/versions/{id}/preview`、`/generate-records/{id}/preview` 这类地址会被浏览器/iframe 直接打开，**不会携带 `Authorization` 头**。宿主只认 header 时这些地址会 401；解决办法是让会话同时写 Cookie，或把前端改成 `fetch` + Blob 拉取后再预览。
 

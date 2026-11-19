@@ -95,8 +95,8 @@ doc-template:
 
 启动后访问 `http://localhost:9150/doc-template/`：
 
-- 模板管理：`/doc-template/#/templates`
-- 生成记录：`/doc-template/#/generate-records`
+- 模板管理：`/doc-template/templates`
+- 生成记录：`/doc-template/generate-records`
 
 ## 走一遍完整流程
 

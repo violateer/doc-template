@@ -22,7 +22,8 @@ type DocTemplateConfig = NonNullable<Window['DOC_TEMPLATE_CONFIG']>;
  * ```
  *
  * `layout=bare` 会把左侧栏（品牌 + 菜单 + 页脚）和顶栏（标题）一起去掉，只留内容区，
- * 页面里不留任何导航和标题 —— 适合被宿主系统嵌进内容区，切页面由宿主的菜单改 iframe 的 hash 决定。
+ * 页面里不留任何导航和标题 —— 适合被宿主系统嵌进内容区，切页面由宿主的菜单改 iframe 地址决定
+ * （`/doc-template/templates?layout=bare`、`/doc-template/generate-records?layout=bare`）。
  *
  * 只认这几个键：`apiBaseUrl` / `loginUrl` 故意不从 URL 读 —— 它们决定请求发到哪、跳转到哪，
  * 允许被链接改写就等于给了钓鱼入口。token 本身也不要放 URL，用 Cookie 或宿主自己的注入方式。
@@ -53,7 +54,15 @@ function readIframeConfig(): DocTemplateConfig {
 }
 
 /** 地址栏参数优先于 `window.DOC_TEMPLATE_CONFIG`：它只影响这一次嵌入，粒度更细。 */
-const config: DocTemplateConfig = { ...(window.DOC_TEMPLATE_CONFIG ?? {}), ...readIframeConfig() };
+const fromUrl = readIframeConfig();
+const config: DocTemplateConfig = { ...(window.DOC_TEMPLATE_CONFIG ?? {}), ...fromUrl };
+
+/**
+ * 宿主带在地址上的参数。页面地址不带 `#` 之后，切页面会改路径并丢掉原有的查询串，
+ * 因此每次导航都要把这些参数重新带上——否则刷新一次，`layout=bare` 就没了，
+ * 嵌在宿主内容区里的页面会突然多出左侧栏和顶栏。
+ */
+export const embeddedQuery: Record<string, string> = { ...(fromUrl as Record<string, string>) };
 export const apiBase = (config.apiBaseUrl ?? '/api/doc-template').replace(/\/$/, '');
 
 /**

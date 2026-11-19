@@ -167,7 +167,7 @@ body,
 .topbar {
   flex: none;
   height: 64px;
-  padding: 0 32px;
+  padding: 0 24px;
   display: flex;
   align-items: center;
   justify-content: space-between;
@@ -207,23 +207,20 @@ body,
   flex: none;
 }
 
+/* 内容区铺满可用宽度：不再设上限居中，超宽屏下两侧不留大块空白 */
 .page {
   flex: 1;
   min-height: 0;
   overflow: hidden;
   display: flex;
   flex-direction: column;
-  padding: 24px 32px 24px;
+  padding: 24px;
   width: 100%;
-  max-width: 1480px;
-  margin: 0 auto;
 }
 
 /* ------------------------------------------------- bare（iframe 内嵌） */
-/* bare 模式不渲染左侧栏和顶栏，内容区自己占满，留白也收一点 */
-.shell--bare .page {
-  padding: 16px 20px 20px;
-}
+/* bare 模式不渲染左侧栏和顶栏，内容区自己占满；边距沿用上面的 .page（窄屏同样收窄），
+   不再单独覆盖，避免嵌入形态与完整布局的留白不一致。 */
 
 /* 每个路由页的根容器：纵向铺满，内部表格自己滚动 */
 .view {
@@ -600,8 +597,8 @@ body,
 
   .topbar,
   .page {
-    padding-left: 16px;
-    padding-right: 16px;
+    padding-left: 12px;
+    padding-right: 12px;
   }
 
   .stat-grid {

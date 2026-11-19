@@ -7,12 +7,12 @@
 | 地址 | 页面 |
 | --- | --- |
 | `/doc-template/` | 首页（跳转模板管理） |
-| `/doc-template/#/templates` | 模板管理，数据块在模板编辑弹窗的第二个 Tab 中维护 |
-| `/doc-template/#/generate-records` | 生成记录 |
-| `/doc-template/#/dicts` | 数据字典，维护枚举值 → 显示名 |
-| `/doc-template/#/ai-imports` | AI 导入任务：上传建任务、后台分析、成功后直接生成模板 |
+| `/doc-template/templates` | 模板管理，数据块在模板编辑弹窗的第二个 Tab 中维护 |
+| `/doc-template/generate-records` | 生成记录 |
+| `/doc-template/dicts` | 数据字典，维护枚举值 → 显示名 |
+| `/doc-template/ai-imports` | AI 导入任务：上传建任务、后台分析、成功后直接生成模板 |
 
-端口不是 9150 时替换为实际端口。
+端口不是 9150 时替换为实际端口。地址不带 `#`，深链接与刷新由 Starter 的页面入口回落（`/doc-template/**` 下找不到的文件一律返回页面本身，静态资源除外）。
 
 ## 页面能力
 
@@ -49,16 +49,16 @@
 
 页面默认带左侧栏（品牌、模板管理 / 生成记录 / 数据字典菜单、页脚、Starter 版本号）。**直接嵌进宿主的内容区会出现两条导航**——宿主的菜单一条、这里的左侧栏一条，所以嵌入时应当传 `layout=bare`：
 
-- `layout=bare`：**左侧栏和顶栏都不渲染**——没有导航，也没有标题，页面上只剩内容区。宿主既然已经嵌在内容区里，标题和导航都该由宿主提供。切页面由宿主的菜单负责——直接改 iframe 的 hash 地址即可：
+- `layout=bare`：**左侧栏和顶栏都不渲染**——没有导航，也没有标题，页面上只剩内容区。宿主既然已经嵌在内容区里，标题和导航都该由宿主提供。切页面由宿主的菜单负责——直接改 iframe 地址即可：
 
   ```html
   <!-- 模板管理 -->
-  <iframe src="/doc-template/?layout=bare#/templates"></iframe>
+  <iframe src="/doc-template/templates?layout=bare"></iframe>
   <!-- 生成记录 -->
-  <iframe src="/doc-template/?layout=bare#/generate-records"></iframe>
+  <iframe src="/doc-template/generate-records?layout=bare"></iframe>
   ```
 
-  也可以在宿主里给 iframe 的 `contentWindow.location.hash` 赋值（同源时）来切。
+  也可以只给 iframe 的 `contentWindow.location.href` 赋值（同源时）来切；改 `src` 会重新加载页面，切一次加载一次。页面内切菜单时会自动带上 `layout=bare` 等地址参数，刷新后布局不变。
 - 不传或 `layout=full`：完整布局，直接访问 `/doc-template/` 时即为该布局。
 - 值写错（例如 `layout=bar`）按 `full` 处理，不会导致界面异常。
 

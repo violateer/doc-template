@@ -15,10 +15,18 @@ import {
 import type { MenuOption } from 'naive-ui';
 import { DocumentTextOutline, LibraryOutline, SparklesOutline, TimeOutline } from '@vicons/ionicons5';
 import { themeOverrides } from './theme';
-import { fetchStarterVersion, layoutMode } from './api';
+import { embeddedQuery, fetchStarterVersion, layoutMode } from './api';
 
 const route = useRoute();
 const router = useRouter();
+
+/**
+ * 切换页面时带上宿主带在地址上的参数（`layout=bare` 等）。
+ * 页面地址不带 `#`，导航会改路径并丢掉查询串，不重新带上就会在刷新后退回完整布局。
+ */
+function go(key: string) {
+  void router.push({ path: key, query: { ...embeddedQuery } });
+}
 
 function renderIcon(icon: any) {
   return () => h(NIcon, null, { default: () => h(icon) });
@@ -43,7 +51,7 @@ const buildVersion = __BUILD_VERSION__;
 /**
  * `?layout=bare`：被宿主 iframe 嵌进内容区时用，**左侧栏和顶栏都不渲染** ——
  * 没有导航，也没有标题，页面上只剩内容区（标题和导航都交给宿主）。
- * 页面切哪个由宿主决定 —— 宿主的菜单直接改 iframe 地址（`#/templates` / `#/generate-records`）。
+ * 页面切哪个由宿主决定 —— 宿主的菜单直接改 iframe 地址（`/doc-template/templates` / `/doc-template/generate-records`）。
  * 直接访问 /doc-template/ 时保持 `full`，左侧栏和顶栏照旧。
  */
 const bare = layoutMode === 'bare';
@@ -113,7 +121,7 @@ const showTopbarMenu = computed(() => !bare && narrow.value);
                 :value="activeKey"
                 :options="menuOptions"
                 :indent="18"
-                @update:value="(key: string) => router.push(key)"
+                @update:value="go"
               />
               <div class="sider-footer">
                 <NTag size="small" :bordered="false" type="info">{{ starterLabel }}</NTag>
@@ -134,7 +142,7 @@ const showTopbarMenu = computed(() => !bare && narrow.value);
                     mode="horizontal"
                     :value="activeKey"
                     :options="compactMenuOptions"
-                    @update:value="(key: string) => router.push(key)"
+                    @update:value="go"
                   />
                   <slot name="extra" />
                 </div>

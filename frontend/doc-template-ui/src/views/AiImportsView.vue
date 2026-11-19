@@ -15,7 +15,7 @@ import {
   useMessage
 } from 'naive-ui';
 import { AddOutline, RefreshOutline, SearchOutline } from '@vicons/ionicons5';
-import { api, cancelAiImport, deleteAiImport, fetchAiImports, rerunAiImport } from '../api';
+import { api, cancelAiImport, deleteAiImport, embeddedQuery, fetchAiImports, rerunAiImport } from '../api';
 import type { AiImportDetail, AiImportRow } from '../types';
 import { aiStatusMeta, formatElapsed, stageLabel, stageProgress } from '../aiImport';
 import { batchDeleteSummary, confirmDelete, formatTime, isInteractiveClick } from '../utils';
@@ -160,7 +160,8 @@ function onCreated(task: AiImportDetail) {
 
 function openTemplate(id: number) {
   detailShow.value = false;
-  void router.push({ path: '/templates', query: { open: String(id) } });
+  // 带上宿主带在地址上的参数（`layout=bare` 等），刷新后布局才不会退回完整形态
+  void router.push({ path: '/templates', query: { ...embeddedQuery, open: String(id) } });
 }
 
 /**
