@@ -132,6 +132,23 @@ public class DocTemplateRenderer {
     /** 单列太窄时的告警阈值（twips），约 0.5cm。 */
     private static final int NARROW_COLUMN_TWIPS = 280;
 
+    /** .xlsx 的网格上限，换算锚点位置时用它兜底，避免越界。 */
+    private static final int MAX_COLUMNS = 16384;
+    private static final int MAX_ROWS = 1048576;
+
+    /**
+     * 用拼音命名的中文字体，列宽换算时按中文字体的字宽处理。
+     *
+     * <p>列宽存的是「字符数」，渲染器按「字符数 × 最大数字宽度」折算成像素，不加内边距。
+     * 实测宋体 11 磅的模板（列宽 11 / 9 / 17 字符），WPS 渲染出来是 88 / 72 / 136 像素，
+     * 三处都严格等于 {@code 字符数 × 8}；按「× 7 再加 5」算会得到 82 / 68 / 124，
+     * 整块合并区少 15px，居中偏移跟着偏左。</p>
+     */
+    private static final String[] CJK_FONT_ALIASES = {
+            "simsun", "nsimsun", "simhei", "kaiti", "fangsong", "dengxian",
+            "yahei", "msyh", "pingfang", "source han", "noto sans cjk", "noto sans sc"
+    };
+
     private final DocTemplateImageLoader imageLoader;
     private final DocTemplateConverterRegistry converters;
 
@@ -2077,8 +2094,18 @@ public class DocTemplateRenderer {
     /**
      * 把图片锚定到单元格内部：按配置水平对齐（默认居中）、四周留出 padding，并把行高/列宽撑到能放下图片。
      *
-     * <p>锚点两端都落在同一个单元格上，只用 dx/dy 偏移，所以图片始终跟着单元格走；列宽不够时
-     * 先按「图片宽 + 左右留白」把列加宽（只加不减），否则居中和右侧对齐没有意义。</p>
+     * <p>锚点两端要落在<b>真实的行列</b>上，不能都写在同一格再把 dx2/dy2 撑大：渲染器会把偏移量夹在
+     * 该列 / 该行的宽高内，超出部分直接截断 —— 表现是图片被压成一条，或者只剩一条缝。所以右下角
+     * 一律换算成「第几列第几行 + 该格内的偏移」。</p>
+     *
+     * <p>尺寸<b>不随单元格缩放</b>（{@code editAs="oneCell"}）：图片宽高写死在图形自身的变换里，
+     * 渲染器不再按「跨了几列几行」重算。否则同一张 140×140 的二维码，放在跨 3 列 5 行的合并区里
+     * 会被算成另一个比例，宽高对不上配置。</p>
+     *
+     * <p>占位符落在<b>合并区</b>里时，基准是整块合并区的宽高，不是左上角那一格。只按单格算的话，
+     * {@code D5:F9} 这种大格子里的图片会贴在左上角，看起来完全没居中；撑高也只撑左上角那一行，
+     * 合并区本来就够高时反而把版面顶歪。单格场景下两种算法结果一致（撑完刚好等于「图片 + 两侧留白」，
+     * 居中量退化成 padding），所以不需要分支。</p>
      */
     private void insertPicture(Cell cell, DocTemplateImageLoader.ImagePayload payload, DocTemplateImageSpec spec) {
         if (!(cell.getSheet() instanceof XSSFSheet sheet)) {
@@ -2092,43 +2119,192 @@ public class DocTemplateRenderer {
         int rowIndex = cell.getRowIndex();
         int padding = spec == null ? DocTemplateImageSpec.DEFAULT_PADDING : spec.padding();
         String align = spec == null ? DocTemplateImageSpec.ALIGN_CENTER : spec.align();
+        CellRangeAddress region = mergedRegionOf(sheet, cell);
 
-        // 列宽不够就加宽（列宽单位是 1/256 字符，1 字符 ≈ 7px）
-        int cellWidth = Math.round(sheet.getColumnWidthInPixels(column));
+        // 列宽不够就加宽（列宽单位是 1/256 字符）；合并区够宽时不动列宽
         int neededWidth = payload.widthPx() + padding * 2;
-        if (cellWidth < neededWidth) {
-            int units = (int) Math.min(255 * 256L, Math.round(neededWidth / 7.0 * 256));
-            sheet.setColumnWidth(column, units);
-            cellWidth = Math.round(sheet.getColumnWidthInPixels(column));
+        int areaWidth = areaWidthPx(sheet, region, column);
+        if (areaWidth < neededWidth) {
+            // 只补差额，别把第一列直接撑到整块区域的宽度 —— 合并区里其余列本来就有宽度
+            int widen = region == null ? column : region.getFirstColumn();
+            int extraChars = Math.round((neededWidth - areaWidth) / (float) maxDigitWidth(sheet) * 256);
+            long units = Math.min(255 * 256L, (long) sheet.getColumnWidth(widen) + extraChars);
+            sheet.setColumnWidth(widen, (int) units);
+            areaWidth = areaWidthPx(sheet, region, column);
         }
         int offsetX = switch (align) {
             case DocTemplateImageSpec.ALIGN_LEFT -> padding;
-            case DocTemplateImageSpec.ALIGN_RIGHT -> Math.max(padding, cellWidth - payload.widthPx() - padding);
-            default -> Math.max(padding, Math.round((cellWidth - payload.widthPx()) / 2f));
+            case DocTemplateImageSpec.ALIGN_RIGHT -> Math.max(padding, areaWidth - payload.widthPx() - padding);
+            default -> Math.max(padding, Math.round((areaWidth - payload.widthPx()) / 2f));
         };
+
+        // 行高不够就撑高：1 像素 = 15 twips（96 dpi），行高上限 409 磅 = 8180 twips
+        int neededHeight = Math.min(8180, (payload.heightPx() + padding * 2) * 15);
+        int areaHeight = areaHeightPx(sheet, region, rowIndex);
+        if (areaHeight * 15 < neededHeight) {
+            int firstRow = region == null ? rowIndex : region.getFirstRow();
+            Row row = sheet.getRow(firstRow);
+            if (row == null) row = sheet.createRow(firstRow);
+            int current = (int) Math.round(row.getHeightInPoints() * 20);
+            row.setHeight((short) Math.min(8180, current + (neededHeight - areaHeight * 15)));
+            areaHeight = areaHeightPx(sheet, region, rowIndex);
+        }
+        int offsetY = Math.max(padding, Math.round((areaHeight - payload.heightPx()) / 2f));
+
+        int[] fromColumn = columnPointOf(sheet, column, offsetX);
+        int[] toColumn = columnPointOf(sheet, column, offsetX + payload.widthPx());
+        int[] fromRow = rowPointOf(sheet, rowIndex, offsetY);
+        int[] toRow = rowPointOf(sheet, rowIndex, offsetY + payload.heightPx());
 
         int pictureIndex = workbook.addPicture(payload.bytes(), payload.pictureType());
         XSSFClientAnchor anchor = workbook.getCreationHelper().createClientAnchor();
-        anchor.setAnchorType(ClientAnchor.AnchorType.MOVE_AND_RESIZE);
-        anchor.setCol1(column);
-        anchor.setRow1(rowIndex);
-        anchor.setCol2(column);
-        anchor.setRow2(rowIndex);
-        anchor.setDx1(offsetX * DocTemplateImageLoader.EMU_PER_PIXEL);
-        anchor.setDy1(padding * DocTemplateImageLoader.EMU_PER_PIXEL);
-        anchor.setDx2((offsetX + payload.widthPx()) * DocTemplateImageLoader.EMU_PER_PIXEL);
-        anchor.setDy2((padding + payload.heightPx()) * DocTemplateImageLoader.EMU_PER_PIXEL);
+        anchor.setAnchorType(ClientAnchor.AnchorType.MOVE_DONT_RESIZE);
+        anchor.setCol1(fromColumn[0]);
+        anchor.setCol2(toColumn[0]);
+        anchor.setRow1(fromRow[0]);
+        anchor.setRow2(toRow[0]);
+        anchor.setDx1(fromColumn[1] * DocTemplateImageLoader.EMU_PER_PIXEL);
+        anchor.setDx2(toColumn[1] * DocTemplateImageLoader.EMU_PER_PIXEL);
+        anchor.setDy1(fromRow[1] * DocTemplateImageLoader.EMU_PER_PIXEL);
+        anchor.setDy2(toRow[1] * DocTemplateImageLoader.EMU_PER_PIXEL);
         drawing.createPicture(anchor, pictureIndex);
+        // POI 只会写 twoCellAnchor，靠 editAs 区分行为；而渲染器对 twoCellAnchor 一律按
+        // 「起止两格之间的范围」算尺寸，根本不看 editAs 和 a:ext —— 140×140 的二维码放进
+        // D5:F9 这种合并区会被拉成 259×200。换成 oneCellAnchor：位置取起点单元格 + 偏移，
+        // 尺寸只认 a:ext，与单元格宽高无关，宽高比不会再变。
+        switchToFixedSizeAnchor(drawing, payload);
         // 占位符文本清掉，避免 Excel 里图片下面还压着一行 ${xxx}
         prepareWrite(cell);
         cell.setCellValue("");
+    }
 
-        Row row = cell.getRow();
-        if (row != null) {
-            // 1 像素 = 15 twips（96 dpi），行高上限 409 磅 = 8180 twips
-            int needed = Math.min(8180, (payload.heightPx() + padding * 2) * 15);
-            if (row.getHeight() < needed) row.setHeight((short) needed);
+    /**
+     * 把刚插进去的 {@code twoCellAnchor} 换成 {@code oneCellAnchor}：只保留起点和显式尺寸。
+     *
+     * <p>POI 的 {@code createPicture} 只会生成 {@code xdr:twoCellAnchor}，{@code MOVE_DONT_RESIZE}
+     * 只是把 {@code editAs} 改成 {@code oneCell}，元素本身没变。部分渲染器（WPS 就是一例）不看
+     * {@code editAs}、也不看 {@code a:ext}，直接按起止两格的范围出图，图片就被拉成单元格的形状。
+     * {@code oneCellAnchor} 没有「结束格」，尺寸只能来自 {@code xdr:ext}，这类渲染器才会老实。</p>
+     */
+    private static void switchToFixedSizeAnchor(XSSFDrawing drawing, DocTemplateImageLoader.ImagePayload payload) {
+        var ct = drawing.getCTDrawing();
+        int index = ct.sizeOfTwoCellAnchorArray() - 1;
+        if (index < 0) return;
+        var source = ct.getTwoCellAnchorArray(index);
+
+        var target = ct.addNewOneCellAnchor();
+        target.setFrom(source.getFrom());
+        target.addNewExt().setCx((long) payload.widthPx() * DocTemplateImageLoader.EMU_PER_PIXEL);
+        target.getExt().setCy((long) payload.heightPx() * DocTemplateImageLoader.EMU_PER_PIXEL);
+        target.addNewPic().set(source.getPic());
+        // clientData 记录「不要移动 / 不要缩放」这两条提示，缺了它部分渲染器会自行发挥
+        if (source.getClientData() != null) target.setClientData(source.getClientData());
+        ct.removeTwoCellAnchor(index);
+    }
+
+    /** 单元格所在的合并区，不在合并区里返回 {@code null}。 */
+    private static CellRangeAddress mergedRegionOf(Sheet sheet, Cell cell) {
+        for (CellRangeAddress region : sheet.getMergedRegions()) {
+            if (region.isInRange(cell)) return region;
         }
+        return null;
+    }
+
+    /** 合并区（或单个单元格）的总宽度，像素。 */
+    private static int areaWidthPx(Sheet sheet, CellRangeAddress region, int column) {
+        if (region == null) return columnWidthPx(sheet, column);
+        int width = 0;
+        for (int c = region.getFirstColumn(); c <= region.getLastColumn(); c++) {
+            width += columnWidthPx(sheet, c);
+        }
+        return width;
+    }
+
+    /**
+     * 单列宽度，像素，按渲染器的算法换算：{@code 字符数 × 最大数字宽度}，不加内边距。
+     *
+     * <p>{@code POI} 的 {@code getColumnWidthInPixels()} 用的是固定 7px 字宽，中文字体的模板会算窄；
+     * 再额外加内边距则会算宽。两种偏差都会让图片偏离真实中心，跨的列越多偏得越多。</p>
+     */
+    private static int columnWidthPx(Sheet sheet, int column) {
+        float characters = sheet.getColumnWidth(column) / 256f;
+        return Math.max(1, Math.round(characters * maxDigitWidth(sheet)));
+    }
+
+    /**
+     * 默认字体的最大数字宽度（像素）。
+     *
+     * <p>渲染器按这个值把「字符数」折成像素，它是列宽换算里唯一一个不由文件直接给出的量。
+     * 半角字符的宽度约为半个字高（{@code 磅 × 4/3 ÷ 2}），但两类字体取整方式不同：</p>
+     * <ul>
+     *   <li>拉丁字体（Calibri 11）落在整数栅格上向下取，是 <b>7px</b>；</li>
+     *   <li>中文字体（宋体 11）会进位到 <b>8px</b>。实测列宽 11 / 9 / 17 字符的模板，
+     *       渲染出来是 88 / 72 / 136 像素，三处都严格等于 {@code 字符数 × 8}。</li>
+     * </ul>
+     *
+     * <p>按 7 算会低估中文模板的列宽：三列合并的格子少算 37px，居中偏移少 18px，图片明显偏左。</p>
+     */
+    private static int maxDigitWidth(Sheet sheet) {
+        Font font = sheet.getWorkbook().getFontAt(0);
+        String name = font == null ? "" : String.valueOf(font.getFontName());
+        float points = font == null ? 11f : font.getFontHeightInPoints();
+        float halfEm = points * 96f / 72f / 2f;
+        return isCjkFont(name) ? (int) Math.ceil(halfEm) : Math.max(6, Math.round(halfEm));
+    }
+
+    /** 字体名是否指向中文字体（中文名、拼音名都算）。 */
+    private static boolean isCjkFont(String name) {
+        String lower = name.toLowerCase(Locale.ROOT);
+        for (String alias : CJK_FONT_ALIASES) {
+            if (lower.contains(alias)) return true;
+        }
+        return name.codePoints().anyMatch(cp -> Character.UnicodeScript.of(cp) == Character.UnicodeScript.HAN);
+    }
+
+    /** 合并区（或单个单元格）的总高度，像素。没设行高的按默认行高算。 */
+    private static int areaHeightPx(Sheet sheet, CellRangeAddress region, int rowIndex) {
+        int first = region == null ? rowIndex : region.getFirstRow();
+        int last = region == null ? rowIndex : region.getLastRow();
+        int height = 0;
+        for (int r = first; r <= last; r++) height += rowHeightPx(sheet, r);
+        return height;
+    }
+
+    /** 单行高度，像素（磅 × 4/3，按 96 dpi）。 */
+    private static int rowHeightPx(Sheet sheet, int rowIndex) {
+        Row row = sheet.getRow(rowIndex);
+        float points = row == null ? sheet.getDefaultRowHeightInPoints() : row.getHeightInPoints();
+        return Math.max(1, Math.round(points * 4f / 3f));
+    }
+
+    /**
+     * 从 {@code firstColumn} 向右走 {@code offsetPx} 像素后落在哪一列，以及该列内的偏移。
+     *
+     * @return {@code [列号, 列内偏移像素]}
+     */
+    private static int[] columnPointOf(Sheet sheet, int firstColumn, int offsetPx) {
+        int remaining = Math.max(0, offsetPx);
+        for (int c = firstColumn; c < MAX_COLUMNS; c++) {
+            int width = columnWidthPx(sheet, c);
+            if (remaining < width) return new int[]{c, remaining};
+            remaining -= width;
+        }
+        return new int[]{MAX_COLUMNS - 1, 0};
+    }
+
+    /**
+     * 从 {@code firstRow} 向下走 {@code offsetPx} 像素后落在哪一行，以及该行内的偏移。
+     *
+     * @return {@code [行号, 行内偏移像素]}
+     */
+    private static int[] rowPointOf(Sheet sheet, int firstRow, int offsetPx) {
+        int remaining = Math.max(0, offsetPx);
+        for (int r = firstRow; r < MAX_ROWS; r++) {
+            int height = rowHeightPx(sheet, r);
+            if (remaining < height) return new int[]{r, remaining};
+            remaining -= height;
+        }
+        return new int[]{MAX_ROWS - 1, 0};
     }
 
     // ------------------------------------------------------------------ 列区（XLSX）

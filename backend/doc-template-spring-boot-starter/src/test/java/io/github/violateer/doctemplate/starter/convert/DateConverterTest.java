@@ -35,6 +35,18 @@ class DateConverterTest {
     }
 
     @Test
+    @DisplayName("带时区偏移的 ISO 字符串也能按 pattern 格式化")
+    void formatsOffsetDateTimeString() {
+        // 接口返回的时间常长这样，按本地墙上时间取，不做时区换算
+        assertEquals("20261201", converter.convert("2026-12-01T00:00:00.000+08:00",
+                Map.of("pattern", "yyyyMMdd")));
+        assertEquals("2026-12-01 08:30", converter.convert("2026-12-01T08:30:00+08:00",
+                Map.of("pattern", "yyyy-MM-dd HH:mm")));
+        assertEquals("2026-12-01", converter.convert("2026-12-01T00:00:00Z",
+                Map.of("pattern", "yyyy-MM-dd")));
+    }
+
+    @Test
     @DisplayName("认不出来的值原样返回，不让整篇文档失败")
     void keepsUnknownValue() {
         assertEquals("待定", converter.convert("待定", Map.of("pattern", "yyyy-MM-dd")));

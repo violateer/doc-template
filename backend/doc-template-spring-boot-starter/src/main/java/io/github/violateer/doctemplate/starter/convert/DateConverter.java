@@ -85,6 +85,13 @@ final class DateConverter implements DocTemplateValueConverter {
         } catch (DateTimeParseException ignored) {
             // 继续尝试下面的候选格式
         }
+        // 接口返回的时间常带时区偏移（2026-12-01T00:00:00.000+08:00），LocalDateTime 吃不下这一段；
+        // 少了这一条，整串会被当成「认不出来的值」原样印到文档上
+        try {
+            return OffsetDateTime.parse(text).toLocalDateTime();
+        } catch (DateTimeParseException ignored) {
+            // 继续尝试下面的候选格式
+        }
         for (DateTimeFormatter input : INPUTS) {
             try {
                 return toDateTime(input.parse(text));
