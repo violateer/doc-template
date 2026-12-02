@@ -4,8 +4,8 @@
 
 | 模板 | 模板编码 / 文件 | 格式 | 数据块 | 覆盖的写法 |
 | --- | --- | --- | --- | --- |
-| 综合示例（Word） | `WordShowcase`<br>`word-showcase.docx` | DOCX / ORIGINAL | 6 个 SQL 块 + `demoProvider`(JAVA) + `demoApi`(API) + 3 本字典 | 占位符与默认值、手填参数、点号取嵌套、三种循环、嵌套与 `where`、竖向合并、**动态列**、`converters` 与字典、宿主自定义转换器、图片与二维码、三种数据源 |
-| 综合示例（Excel） | `ExcelShowcase`<br>`excel-showcase.xlsx` | XLSX / ORIGINAL | 6 个 SQL 块 + 3 本字典 | 整格数字与混排文本、行内与区域循环、嵌套与 `where`、`merge` 两种列写法、**动态列**、转换与字典、图片与二维码、循环体逐行出图、多 sheet |
+| 综合示例（Word） | `WordShowcase`<br>`word-showcase.docx` | DOCX / ORIGINAL | 6 个 SQL 块 + `demoProvider`(JAVA) + `demoApi`(API) + 3 本字典 | 占位符与默认值、手填参数、点号取嵌套、三种循环、嵌套与 `where`、竖向合并、循环行跨块合并、**动态列**、`converters` 与字典、宿主自定义转换器、图片与二维码、三种数据源 |
+| 综合示例（Excel） | `ExcelShowcase`<br>`excel-showcase.xlsx` | XLSX / ORIGINAL | 6 个 SQL 块 + 3 本字典 | 整格数字与混排文本、行内与区域循环、嵌套与 `where`、`merge` 两种列写法、循环行跨块合并、**动态列**、转换与字典、图片与二维码、循环体逐行出图、多 sheet |
 | 正式验收报告（Word） | `WordAcceptanceReport`<br>`word-acceptance-report.docx` | DOCX / ORIGINAL | 20 个 SQL 块 | 多级标题、目录域、三段式页眉页脚、斑马纹表格、KPI 卡片、图片字段 |
 | 正式验收报告（Excel） | `ExcelAcceptanceReport`<br>`excel-acceptance-report.xlsx` | XLSX / ORIGINAL | 5 个 SQL 块 | 多 sheet、合并单元格、KPI 卡片、冻结窗格、打印区域、行循环 |
 
@@ -95,7 +95,7 @@ scripts/seed-demo.sh           # Linux / macOS
 | 一、占位符写法 | 美元花括号 / 双层花括号 / `:默认值` / 键不存在也走默认值 / 手填参数 / 点号取嵌套 | `report`、`demoApi` |
 | 二、明细行循环 | 行内标记、区域循环、段落块循环（同一份数据三种排版） | `items` |
 | 三、嵌套循环 | 外层项自带 `items` 字段；两个扁平数组用 `where` 关联 | `orders`、`order_items` |
-| 四、竖向合并 | `merge=1,2 by=material_code`；只写 `merge=1` 按文本比较 | `stock_items` |
+| 四、竖向合并 | `merge=1,2 by=material_code`；只写 `merge=1` 按文本比较；左侧分类列在模板里预先合并、随循环行展开拉长 | `stock_items` |
 | 五、字段值转换 | 数据块 `converters` 的转换结果对照（含字典与宿主自定义转换器） | `report` |
 | 六、图片与二维码 | `imageFields` 出图；`qrCodes` 出码，中间小图取同块的 `qr_logo` | `report` |
 | 七、三种数据源 | JAVA Provider / API / SQL 各来一段 | `demoProvider`、`demoApi`、其余 SQL 块 |
@@ -117,7 +117,7 @@ scripts/seed-demo.sh           # Linux / macOS
 | 占位符 | 整格占位符取到数字 → 写成**数字单元格**（可继续参与计算）；与文字混排 → 按文本替换 |
 | 明细循环 | 行内标记（标记写在行尾单元格）/ 区域循环（标记行生成后删掉） |
 | 嵌套循环 | 嵌套字段 + `where` 关联过滤 |
-| 合并单元格 | 列字母写法 `merge=A,B by=material_code` / 列号写法 `merge=1`（不写 `by`，按文本比较） |
+| 合并单元格 | 列字母写法 `merge=A,B by=material_code` / 列号写法 `merge=1`（不写 `by`，按文本比较）/ 左侧分类列在模板里预先合并、随循环行展开拉长 |
 | 动态列 | 列数由列源决定；表头 `header` / 数据行 `data` 两种角色；分组表头用 `span` 盖住列区；列宽按权重分配，字体对齐全部沿用标记格 |
 | 转换与字典 | 转换前后的原始值 → 显示值对照 |
 | 图片与二维码 | 图片与二维码都必须**独占单元格**；循环体里逐行出图 |
@@ -134,6 +134,7 @@ scripts/seed-demo.sh           # Linux / macOS
 - **`where` 右边是当前作用域的键**，不是字面量。`where order_no = order_no` 表示「明细的 order_no 等于当前订单的 order_no」；比字符串常量要加引号：`where status = 'open'`。
 - **合并格默认靠上**。示例 SQL 给 `stock_items` 配了 `"mergeCellAlign": "center"`，删掉就回到靠上，三种取值见[合并单元格对齐](/guide/data-blocks#合并单元格对齐)。
 - **标记格会被清空**。行内循环里写 `{{#each ...}}` 的那一格渲染完是空的，所以 `merge=` 不要指向它（要么指向别的列，要么用 `by=`）。
+- **模板里预先合并的区与 `merge=` 是两条路径**。左侧分类列跨明细行的版式，直接在模板里把分类格纵向合并（DOCX 用 `vMerge` 的 restart / continue，XLSX 用 `merge_cells`），让合并区左上角落在循环行上、下边伸到块外，展开多少行就盖住多少行；`mergeCellAlign` 只作用于 `merge=` 合并出来的格子，管不到模板自带的合并区。
 
 ## 正式验收报告（WordAcceptanceReport / ExcelAcceptanceReport）
 

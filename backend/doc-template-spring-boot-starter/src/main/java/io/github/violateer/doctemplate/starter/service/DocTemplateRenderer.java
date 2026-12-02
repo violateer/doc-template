@@ -19,6 +19,7 @@ import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xwpf.usermodel.*;
 import org.apache.xmlbeans.XmlCursor;
+import org.apache.xmlbeans.XmlObject;
 import org.openxmlformats.schemas.drawingml.x2006.main.CTPoint2D;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTDecimalNumber;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTP;
@@ -38,6 +39,8 @@ import org.openxmlformats.schemas.wordprocessingml.x2006.main.STTblWidth;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.STVerticalJc;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+
+import javax.xml.namespace.QName;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -133,6 +136,12 @@ public class DocTemplateRenderer {
     private static final int DEFAULT_TABLE_WIDTH = 9000;
     /** 单列太窄时的告警阈值（twips），约 0.5cm。 */
     private static final int NARROW_COLUMN_TWIPS = 280;
+
+    /** WordprocessingML 命名空间，读写 {@code w:w} 属性用。 */
+    private static final String WORD_NAMESPACE = "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
+    /** {@code w:w} 属性；写的时候用带命名空间的，读的时候再兜底一次无命名空间的。 */
+    private static final QName WORD_W = new QName(WORD_NAMESPACE, "w");
+    private static final QName PLAIN_W = new QName("", "w");
 
     /** .xlsx 的网格上限，换算锚点位置时用它兜底，避免越界。 */
     private static final int MAX_COLUMNS = 16384;
@@ -817,6 +826,11 @@ public class DocTemplateRenderer {
         List<CTRow> templates = new ArrayList<>(rows.size());
         for (XWPFTableRow row : rows) templates.add((CTRow) row.getCtRow().copy());
         for (int i = table.getRows().size() - 1; i >= 0; i--) table.removeRow(i);
+        // 每个模板行在计划里出现几次：>1 说明被循环复制，==1 是静态行。
+        // 「合并区有没有伸到循环块外面」要靠它判断 —— 下一行也是循环行时，合并区属于块内部。
+        Map<Integer, Integer> appearances = new HashMap<>();
+        for (PlannedRow planned : plan) appearances.merge(planned.index(), 1, Integer::sum);
+        Map<Integer, Integer> emitted = new HashMap<>();
         // 建出来的行要用「重新包一层」的副本：createRow 那个对象缓存的是空单元格，
         // 直接 table.getRow(p) 拿到的是缓存对象，读不到 set 进去的内容
         List<XWPFTableRow> built = new ArrayList<>(plan.size());
@@ -830,6 +844,10 @@ public class DocTemplateRenderer {
             XWPFTableRow row = new XWPFTableRow(created.getCtRow(), table);
             built.add(row);
             renderRowWithScope(row, planned, images, mergeAlign, columns);
+            if (planned.repeated()) {
+                boolean copy = emitted.merge(planned.index(), 1, Integer::sum) > 1;
+                normalizeLoopMerge(row, planned.index(), copy, templates, appearances);
+            }
         }
         // 行已经按计划建好，位置即计划下标，合并按这个下标算
         applyTableMerges(built, plan, mergeAlign);
@@ -858,14 +876,80 @@ public class DocTemplateRenderer {
                                     Map<String, List<DocTemplateColumnSpec>> columns) {
         clearLoopMarkers(row);
         for (XWPFTableCell cell : row.getTableCells()) {
-            // 循环复制出来的行不能沿用模板里的 vMerge：restart / continue 是按行的物理顺序解释的，
-            // 复制出来的一份份全是 restart，Word 打开就是散开或重叠的合并区
-            if (planned.repeated()) clearVerticalMerge(cell);
             for (XWPFParagraph paragraph : cell.getParagraphs()) replaceInParagraph(paragraph, planned.scope(), images);
             for (XWPFTable nested : cell.getTables()) {
                 expandTableLoops(nested, planned.scope(), images, mergeAlign, columns);
             }
         }
+    }
+
+    /**
+     * 循环复制出来的行怎么处理模板自带的竖向合并。
+     *
+     * <p>行内循环会把同一行复制 N 份，模板那一格是 {@code restart} 时，复制出来的每一份也都是 restart，
+     * Word 会把它拆成 N 个单行合并区。按「这一格的合并区伸到哪儿」分四种：</p>
+     *
+     * <ul>
+     *   <li>伸到块外（下一模板行同列是 {@code continue}，且那一行是静态行）：
+     *       第一份保留 {@code restart}，其余改 {@code continue} 并清空内容 ——
+     *       合并区才能穿过全部产出行，接上块下方的静态行（左侧分类列跨明细行的版式）；</li>
+     *   <li>下一行也在循环里（块内部合并）：原样保留，整块复制天然保持 restart / continue 的顺序；</li>
+     *   <li>从块外延续进来（本格是 {@code continue}）：原样保留，合并区自然穿过所有副本；</li>
+     *   <li>只此一行（下一行没有 {@code continue}）：清掉，副本各自独立。</li>
+     * </ul>
+     */
+    private void normalizeLoopMerge(XWPFTableRow row, int templateIndex, boolean copy,
+                                    List<CTRow> templates, Map<Integer, Integer> appearances) {
+        List<XWPFTableCell> cells = row.getTableCells();
+        for (int c = 0; c < cells.size(); c++) {
+            XWPFTableCell cell = cells.get(c);
+            STMerge.Enum own = verticalMergeOf(templates, templateIndex, c);
+            if (own == null || own == STMerge.CONTINUE) continue;
+            if (verticalMergeOf(templates, templateIndex + 1, c) != STMerge.CONTINUE) {
+                // 只此一行的合并：复制出来的每份各占一行，留着 restart 只会拼出零散的单行合并区
+                clearVerticalMerge(cell);
+                continue;
+            }
+            // 下一行也在循环里：合并区属于块内部，整块复制天然保持 restart / continue 的顺序，不动
+            if (appearances.getOrDefault(templateIndex + 1, 1) > 1) continue;
+            if (copy) {
+                setVerticalMerge(cell, false);
+                clearCellContent(cell);
+            }
+        }
+    }
+
+    /**
+     * 每一行的「行高来源」：独占一行的 {@code {{#each}}} 标记行不产出内容，高度要沿用它下面第一行的。
+     *
+     * <p>Excel 的循环是原地改写：第一份产出行复用的就是标记行本身，行高属性留在上面，
+     * 于是「标记行多高、第一份产出行就多高」，后面几份却是明细行的高度。按来源下标取高度，
+     * 整块产出行才能一样高。DOCX 按计划重建、标记行根本不产出，没有这个问题。</p>
+     *
+     * @param from   块的起始下标
+     * @param length 块的行数（区域循环是「标记行 + 明细行 + 结束标记行」）
+     * @return 与块等长的下标数组，值是该行高度应当取自块内哪一行
+     */
+    private int[] heightSources(List<String> texts, int from, int length) {
+        int[] source = new int[length];
+        for (int i = 0; i < length; i++) source[i] = i;
+        // 从后往前算：标记行指向的下一行必须已经解析过，嵌套的多层标记才能一路落到数据行
+        for (int i = length - 2; i >= 0; i--) {
+            if (isLoopStart(texts.get(from + i))) source[i] = source[i + 1];
+        }
+        return source;
+    }
+
+    /** 模板里第 {@code row} 行第 {@code cell} 格的竖向合并状态；没有 {@code vMerge} 返回 {@code null}。 */
+    private static STMerge.Enum verticalMergeOf(List<CTRow> templates, int row, int cell) {
+        if (row < 0 || row >= templates.size()) return null;
+        List<CTTc> cells = templates.get(row).getTcList();
+        if (cell < 0 || cell >= cells.size()) return null;
+        CTTc tc = cells.get(cell);
+        if (!tc.isSetTcPr() || !tc.getTcPr().isSetVMerge()) return null;
+        // <w:vMerge/> 不写 val 就是 continue
+        STMerge.Enum value = tc.getTcPr().getVMerge().getVal();
+        return value == null ? STMerge.CONTINUE : value;
     }
 
     // ------------------------------------------------------------------ 列区（DOCX）
@@ -1070,7 +1154,7 @@ public class DocTemplateRenderer {
         CTTblGrid grid = table.getCTTbl().getTblGrid();
         if (grid != null) {
             for (int i = 0; i < grid.sizeOfGridColArray(); i++) {
-                int width = twips(grid.getGridColArray(i).getW());
+                int width = twips(wAttribute(grid.getGridColArray(i)));
                 widths.add(width);
                 total += width;
             }
@@ -1087,7 +1171,7 @@ public class DocTemplateRenderer {
         if (properties != null && properties.isSetTblW()) {
             CTTblWidth width = properties.getTblW();
             if (width.getType() == STTblWidth.DXA) {
-                int twips = twips(width.getW());
+                int twips = twips(wAttribute(width));
                 if (twips > 0) return twips;
             }
         }
@@ -1110,13 +1194,44 @@ public class DocTemplateRenderer {
         return 0;
     }
 
+    /**
+     * 读元素的 {@code w:w} 属性（twips 数值）。
+     *
+     * <p>不调 {@code CTTblWidth.getW()} / {@code CTTblGridCol.getW()}：这个属性是 schema 里的联合类型，
+     * POI 4.x 的签名是 {@code getW():BigInteger}，5.x 变成 {@code getW():Object}，
+     * 按任一版本编译出的字节码在另一版本上都会抛 {@code NoSuchMethodError}。
+     * 直接读 XML 属性，两个版本都成立。</p>
+     */
+    private static String wAttribute(XmlObject element) {
+        if (element == null) return "";
+        XmlCursor cursor = element.newCursor();
+        try {
+            String value = cursor.getAttributeText(WORD_W);
+            if (value == null || value.isEmpty()) value = cursor.getAttributeText(PLAIN_W);
+            return value == null ? "" : value.trim();
+        } finally {
+            // xmlbeans 3.x 没有 close()，dispose() 两个版本都有
+            cursor.dispose();
+        }
+    }
+
+    /** 写 {@code w:w} 属性，同样避开联合类型 setter（4.x 是 {@code setW(BigInteger)}、5.x 是 {@code setW(Object)}）。 */
+    private static void setWAttribute(XmlObject element, int twips) {
+        XmlCursor cursor = element.newCursor();
+        try {
+            cursor.setAttributeText(WORD_W, Integer.toString(twips));
+        } finally {
+            cursor.dispose();
+        }
+    }
+
     /** 重建 {@code tblGrid}：网格列数量必须和每格的 {@code tcW} 对齐，否则 Word 按旧网格显示，列宽全乱。 */
     private void rebuildDocxGrid(XWPFTable table, List<Integer> widths) {
         CTTbl ctTbl = table.getCTTbl();
         CTTblGrid grid = ctTbl.getTblGrid();
         if (grid == null) grid = ctTbl.addNewTblGrid();
         while (grid.sizeOfGridColArray() > 0) grid.removeGridCol(0);
-        for (Integer width : widths) grid.addNewGridCol().setW(BigInteger.valueOf(Math.max(1, width)));
+        for (Integer width : widths) setWAttribute(grid.addNewGridCol(), Math.max(1, width));
     }
 
     /**
@@ -1318,7 +1433,7 @@ public class DocTemplateRenderer {
         CTTcPr properties = tc.isSetTcPr() ? tc.getTcPr() : tc.addNewTcPr();
         CTTblWidth width = properties.isSetTcW() ? properties.getTcW() : properties.addNewTcW();
         width.setType(STTblWidth.DXA);
-        width.setW(BigInteger.valueOf(twips));
+        setWAttribute(width, twips);
     }
 
     private int sumWidths(List<Integer> widths, int from, int count) {
@@ -2651,7 +2766,7 @@ public class DocTemplateRenderer {
             }
             // 传整份 texts 只取前 span 行：这样报错信息里的行号就是工作表里的真实行号
             List<PlannedRow> plan = planRows(texts, 0, span, params, "行");
-            applySheetBlock(sheet, index, span, plan, images, mergeAlign);
+            applySheetBlock(sheet, index, span, plan, heightSources(texts, 0, span), images, mergeAlign);
             index += plan.size();
         }
     }
@@ -2662,15 +2777,18 @@ public class DocTemplateRenderer {
      *
      * <p>合并区要单独处理：块内「只占一行」的横向合并记下来按每份产出行重建，跨块的多行合并只能丢弃
      * 并告警（那本来就该改用 {@code merge=} 声明）。块下方的合并区由 {@code shiftRows} 自己带走。</p>
+     *
+     * @param heightSource 每一行的高度该取自块内第几行：{@code {{#each}}} 独占一行时，标记行的高度
+     *                     不能算数，产出行统一按循环体第一行（明细行）的高度走
      */
-    private void applySheetBlock(Sheet sheet, int start, int span, List<PlannedRow> plan,
+    private void applySheetBlock(Sheet sheet, int start, int span, List<PlannedRow> plan, int[] heightSource,
                                  List<DocTemplateImageSpec> images, DocTemplateMergeAlign mergeAlign) {
         int end = start + span - 1;
         List<RowTemplate> templates = new ArrayList<>(span);
         for (int i = 0; i < span; i++) templates.add(snapshot(sheet.getRow(start + i)));
         int count = plan.size();
         int delta = count - span;
-        List<TemplateRegion> regions = detachRegions(sheet, start, end);
+        BlockRegions regions = detachRegions(sheet, start, end);
         if (delta < 0) {
             // 多出来的尾部行先删掉，避免随后的上移把内容写到还被占用的位置上
             for (int i = end; i >= start + count; i--) {
@@ -2686,11 +2804,14 @@ public class DocTemplateRenderer {
             Row target = sheet.getRow(start + k);
             if (target == null) target = sheet.createRow(start + k);
             applyRow(target, template.cells());
-            // 模板行显式设了行高就跟着复制，否则展开出来的行会掉回默认行高
-            if (template.customHeight()) target.setHeight(template.height());
+            // 行高按「明细行」统一：模板行显式设了就跟它走，没设就显式退回默认高度 ——
+            // 不显式清掉的话，展开出来的行会继承原位置那一行（块下方被顶下来的行）的高度
+            RowTemplate height = templates.get(heightSource[planned.index()]);
+            target.setHeight(height.customHeight() ? height.height() : (short) -1);
             renderRowWithScope(target, planned.scope(), images);
-            restoreRegions(sheet, start + k, planned.index(), regions);
+            restoreRegions(sheet, start + k, planned.index(), regions.inner());
         }
+        restoreOuterRegions(sheet, regions.outer(), delta);
         applySheetMerges(sheet, start, plan, mergeAlign);
     }
 
@@ -2699,32 +2820,62 @@ public class DocTemplateRenderer {
     }
 
     /**
+     * 块里摘下来的合并区。
+     *
+     * @param inner 块内「只占一行」的合并区，按每份产出行重建
+     * @param outer 从块首（或更上面）开始、伸到块下方的合并区，随块长度拉伸
+     */
+    private record BlockRegions(List<TemplateRegion> inner, List<CellRangeAddress> outer) {
+    }
+
+    /**
      * 把与块相交的合并区从工作表上摘下来。
      *
      * <p>块<b>下方</b>的合并区不用管：POI 5.x 的 {@code shiftRows} 会带着整段落在平移范围内的
      * 合并区一起走（踩过坑，别自己再平移一遍，会移两次）。</p>
      *
-     * @return 块内「只占一行」的合并区，交给 {@link #restoreRegions} 逐份重建
+     * <p>跨过块边界的竖向合并单独摘出来：左侧分类列合并、右侧逐行写明细的版式就靠它，
+     * 块展开 N 倍后这块合并区要盖住全部产出行。</p>
      */
-    private List<TemplateRegion> detachRegions(Sheet sheet, int start, int end) {
-        List<TemplateRegion> template = new ArrayList<>();
+    private BlockRegions detachRegions(Sheet sheet, int start, int end) {
+        List<TemplateRegion> inner = new ArrayList<>();
+        List<CellRangeAddress> outer = new ArrayList<>();
         List<CellRangeAddress> regions = new ArrayList<>(sheet.getMergedRegions());
         for (int i = regions.size() - 1; i >= 0; i--) {
             CellRangeAddress region = regions.get(i);
             if (region.getLastRow() < start || region.getFirstRow() > end) continue;
             sheet.removeMergedRegion(i);
+            if (region.getFirstRow() <= start && region.getLastRow() > end) {
+                // 左上角落在块首（或更上面）、下边伸到块外：跟着块一起变长
+                outer.add(region);
+                continue;
+            }
             boolean singleRowInside = region.getFirstRow() == region.getLastRow()
                     && region.getFirstRow() >= start && region.getLastRow() <= end;
             if (singleRowInside) {
-                template.add(new TemplateRegion(region.getFirstRow() - start,
+                inner.add(new TemplateRegion(region.getFirstRow() - start,
                         region.getFirstColumn(), region.getLastColumn()));
                 continue;
             }
-            log.warn("循环块（第 {}~{} 行）里的跨行合并区 {} 已移除：循环行不能自带跨行合并，"
-                            + "需要竖向合并请改用 {{{{#each 数组 merge=列}}}} 声明",
+            log.warn("循环块（第 {}~{} 行）里的跨行合并区 {} 已移除：只有从块首开始、下边伸到块外的合并区"
+                            + "会随循环拉长；其它跨行合并请改用 {{{{#each 数组 merge=列}}}} 声明",
                     start + 1, end + 1, region.formatAsString());
         }
-        return template;
+        return new BlockRegions(inner, outer);
+    }
+
+    /** 把跨过块边界的合并区按块长度的变化拉长（块收缩时同理减回来）后加回去。 */
+    private void restoreOuterRegions(Sheet sheet, List<CellRangeAddress> outer, int delta) {
+        for (CellRangeAddress region : outer) {
+            int last = Math.max(region.getFirstRow(), region.getLastRow() + delta);
+            try {
+                sheet.addMergedRegion(new CellRangeAddress(region.getFirstRow(), last,
+                        region.getFirstColumn(), region.getLastColumn()));
+            } catch (RuntimeException error) {
+                log.warn("第 {} 列第 {}~{} 行的合并区没能随循环拉长：{}",
+                        region.getFirstColumn() + 1, region.getFirstRow() + 1, last + 1, error.getMessage());
+            }
+        }
     }
 
     /** 按「这份行用了哪个模板行」重建模板自带的横向合并区。 */

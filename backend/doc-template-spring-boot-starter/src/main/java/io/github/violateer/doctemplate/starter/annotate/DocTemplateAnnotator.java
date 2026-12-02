@@ -425,8 +425,10 @@ public class DocTemplateAnnotator {
     /**
      * 工作表行级改动：删行、插行都从下往上做，每次只挪动下面那一段。
      *
-     * <p>合并区要自己搬：{@code shiftRows} 不管合并区，删完行之后合并区还停在原坐标上，
-     * 轻则错位、重则和别的区重叠让文件打不开。</p>
+     * <p>合并区先整体摘下来，行位移完成后再由 {@link #shiftRegion} 自己加回去。
+     * {@code shiftRows} 本身也会搬平移范围内的合并区（POI 4.x / 5.x 都走
+     * {@code XSSFRowShifter.shiftMergedRegions}）：先手工搬一遍再调它就会搬两次，
+     * 而跨过边界的那段会被它直接丢掉。摘干净再搬，位置只由这里算。</p>
      */
     private void applyRowOpsXlsx(XSSFWorkbook workbook, List<RowOp> ops) {
         for (RowOp op : ops) {
@@ -434,29 +436,32 @@ public class DocTemplateAnnotator {
             if (!op.insert()) {
                 Row row = sheet.getRow(op.row());
                 if (row == null) continue;
+                List<CellRangeAddress> regions = detachMerges(sheet);
                 sheet.removeRow(row);
                 int last = sheet.getLastRowNum();
-                if (op.row() < last) {
-                    shiftMerges(sheet, op.row(), -1);
-                    sheet.shiftRows(op.row() + 1, last, -1, true, false);
-                }
+                if (op.row() < last) sheet.shiftRows(op.row() + 1, last, -1, true, false);
+                reattachMerges(sheet, regions, op.row(), -1);
                 continue;
             }
+            List<CellRangeAddress> regions = detachMerges(sheet);
             int last = sheet.getLastRowNum();
-            if (op.row() <= last) {
-                shiftMerges(sheet, op.row(), 1);
-                sheet.shiftRows(op.row(), last, 1, true, false);
-            }
+            if (op.row() <= last) sheet.shiftRows(op.row(), last, 1, true, false);
+            reattachMerges(sheet, regions, op.row(), 1);
             Row row = sheet.createRow(op.row());
             row.createCell(0).setCellValue(op.text());
         }
     }
 
-    /** 在第 {@code at} 行插入（{@code delta=1}）或删掉（{@code delta=-1}）一行后，把合并区搬到位。 */
-    static void shiftMerges(Sheet sheet, int at, int delta) {
+    /** 把全部合并区从工作表上摘下来，交给调用方在行位移后按原坐标加回去。 */
+    static List<CellRangeAddress> detachMerges(Sheet sheet) {
         List<CellRangeAddress> regions = new ArrayList<>();
         for (int i = 0; i < sheet.getNumMergedRegions(); i++) regions.add(sheet.getMergedRegion(i));
         for (int i = sheet.getNumMergedRegions() - 1; i >= 0; i--) sheet.removeMergedRegion(i);
+        return regions;
+    }
+
+    /** 在第 {@code at} 行插入（{@code delta=1}）或删掉（{@code delta=-1}）一行后，把合并区加回去。 */
+    static void reattachMerges(Sheet sheet, List<CellRangeAddress> regions, int at, int delta) {
         for (CellRangeAddress region : regions) {
             CellRangeAddress moved = shiftRegion(region, at, delta);
             if (moved != null) sheet.addMergedRegionUnsafe(moved);

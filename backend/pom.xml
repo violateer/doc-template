@@ -50,13 +50,19 @@
         <spring-boot.version>3.3.5</spring-boot.version>
         <hutool.version>5.8.47</hutool.version>
         <!--
-          按宿主实际使用的 POI 版本编译，不要往上抬。
-          4.x 与 5.x 的 schema 签名不兼容（如 CTPoint2D.setX 在 4.x 是 long、5.x 是 Object，
-          Workbook.getNumberOfFonts 在 4.x 返回 short、5.x 才有 int 重载），用 5.x 编译出的字节码
-          在 4.x 上运行会抛 NoSuchMethodError / NoClassDefFoundError。
-          按低版本编译只会用到 4.x 就有的 API，宿主升到 5.x 仍然兼容。
+          依赖声明用 5.4.1：内置 PDF 引擎（MiniPdf）要求 POI 5.x —— XSSFSheet.getMargin(PageMargin)
+          的 PageMargin 类 4.x 里没有，声明低于 5.x 会让宿主拿到 4.x，PDF 导出开箱即失败。
+
+          代码只写 4.x 也有的 API，并且**联合类型属性不调 schema 的类型化访问器**：
+          CTTblWidth.getW/setW、CTTblGridCol.getW/setW 在 4.x 是 BigInteger、5.x 是 Object，
+          源码在两个版本都能编译，但字节码绑死其中一个签名，换版本就抛 NoSuchMethodError。
+          这类属性统一走 XmlCursor 读写 XML 属性（wAttribute / setWAttribute），
+          CTPoint2D.setX、CTSectPr.getPgSz 同理。Workbook.getNumberOfFonts 用 getNumberOfFontsAsInt()。
+          宿主自己把 POI 锁在 4.x 时只有 PDF 导出不可用，生成 DOCX / XLSX 必须照常。
+          校验方式：mvn -Ppoi4-compat compile（把 POI 换回 4.1.2 编一遍，用到 5.x 才有的类或方法会直接编译失败；
+          它查不出上面那种「两边都能编译、字节码只认一边」的签名差异，那类差异靠上面的约定）。
         -->
-        <poi.version>4.1.2</poi.version>
+        <poi.version>5.4.1</poi.version>
         <minipdf.version>0.4.1</minipdf.version>
         <awssdk.version>2.29.26</awssdk.version>
         <zxing.version>3.5.3</zxing.version>
@@ -202,6 +208,20 @@
     </build>
 
     <profiles>
+        <!--
+          POI 4.x 兼容性校验：默认按 5.4.1 编译（宿主拿到的依赖也是 5.4.1），
+          这个 profile 把 POI 换回 4.1.2 再编一遍。用到 5.x 才有的类或方法会直接编译失败。
+          注意它查不出「两边都能编译、字节码只认一边」的签名差异（联合类型属性 getW/setW 这类），
+          那类差异按 poi.version 注释里的约定走 XmlCursor，不靠这个 profile 兜底。
+          用法：mvn -Ppoi4-compat clean compile
+          只编译不打包：4.1.2 下运行 PDF 导出必然失败（缺 PageMargin），跑测试没有意义。
+        -->
+        <profile>
+            <id>poi4-compat</id>
+            <properties>
+                <poi.version>4.1.2</poi.version>
+            </properties>
+        </profile>
         <!--
           GPG 只在发版时启用：日常 mvn install 不需要私钥，也不该被口令卡住。
           用法：mvn -Prelease clean deploy

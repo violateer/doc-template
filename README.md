@@ -190,6 +190,8 @@ Vite 会把构建产物输出到 Starter 的 `src/main/resources/META-INF/resour
 
 PDF 由内置引擎直接生成，**不需要安装 Office、LibreOffice 或 WPS**，也没有额外的命令行依赖。转换使用开源组件 [MiniPdf](https://github.com/mini-software/MiniPdf)（Apache-2.0，纯 Java，Maven 坐标 `io.github.mini-software:minipdf`），它基于 POI + PDFBox 自行排版，支持 DOCX / XLSX / PPTX。
 
+PDF 转换要求 POI 5.x，Starter 已自带 5.4.1。宿主把 POI 锁在 4.x 时只有 PDF 导出不可用：启动日志会指出当前版本，导出 PDF 的那次生成会失败并在生成记录里写明原因（这次不产出任何文件），生成 DOCX / XLSX 不受影响。
+
 PDF 标准字体不含中文字形，因此 Starter 在首次导出时会自动从系统里挑一个中文字体注册给转换引擎（Windows 依次尝试 `simhei.ttf`、`Deng.ttf`、`msyh.ttc`、`simsun.ttc`；macOS / Linux 依次尝试宋体、苹方、文泉驿、Noto CJK）。如需指定字体：
 
 ```yaml
@@ -350,7 +352,7 @@ ${order_no} | ${customer}
 - 整格占位符取到数字时写成数字单元格，Excel 里能继续参与计算，导出 PDF 时也按数值排版；混排的则一律按文本。
 - 行循环复制的是「单元格值 + 样式」，公式单元格会连公式一起复制；空数组时整行删除并上移。
 - 图片必须**独占单元格**（`${logo}`）：图片锚定到该单元格，按 `align` 在格内水平对齐、四周留 `padding`；行高不够会自动撑高，列宽不够会自动加宽（只加不减）。
-- 行循环不复制合并单元格：需要合并的区域建议不要放在循环行里，或改用 DOCX 模板。
+- 行循环里的合并区：行内的横向合并会随每份产出行重建；跨过循环块边界的竖向合并会随展开拉长（左侧分类列跨明细行的版式），块内其它跨行合并会被移除 —— 需要按数据分组竖向合并时改用 `merge=` 声明。
 - 区域循环里的标记行会被整行删掉，所以 `{{#each}}` / `{{/each}}` 必须各自独占一行。
 - 每个工作表都会渲染；完全空白的工作表在导出 PDF 时会被跳过，不会产生空白页。
 - 不支持：公式重算（模板里的公式不重新计算）、条件判断。
@@ -366,7 +368,7 @@ ${order_no} | ${customer}
 | 递归渲染 | 区域嵌套，层级不限 | 区域嵌套，层级不限 |
 | 动态列 | `header` / `data` / `span` 三种角色 | 同样三种角色，合并区随列区重映射 |
 | 图片 | 段落内，可与文字混排 | 必须独占单元格 |
-| 合并单元格 | 行复制保留原有结构 | 行循环不复制合并区域 |
+| 合并单元格 | 行复制保留原有结构；跨块竖向合并随展开拉长 | 单行横向合并随产出行重建；跨块竖向合并随展开拉长 |
 | 数字 / 布尔 | 一律按文本渲染 | 整格占位符会写成数字 / 布尔单元格 |
 | 页眉页脚 | 支持 | 无此概念 |
 
@@ -451,8 +453,8 @@ doc-template:
 
 | 模板 | 模板编码 | 文件 | 格式 | 数据块 | 覆盖的写法 |
 | --- | --- | --- | --- | --- | --- |
-| 综合示例（Word） | `WordShowcase` | [`word-showcase.docx`](./docs/public/demo/word-showcase.docx) | DOCX / 导出 ORIGINAL | 6 个 SQL 块 + `demoProvider`(JAVA) + `demoApi`(API) + 3 本字典 | 占位符与默认值、手填参数、三种循环、嵌套与 `where`、竖向合并、**动态列**、转换与字典、图片与二维码、三种数据源 |
-| 综合示例（Excel） | `ExcelShowcase` | [`excel-showcase.xlsx`](./docs/public/demo/excel-showcase.xlsx) | XLSX / 导出 ORIGINAL | 6 个 SQL 块 + 3 本字典 | 整格数字与混排文本、行内与区域循环、嵌套、`merge` 两种列写法、**动态列**、转换与字典、图片与二维码、多 sheet |
+| 综合示例（Word） | `WordShowcase` | [`word-showcase.docx`](./docs/public/demo/word-showcase.docx) | DOCX / 导出 ORIGINAL | 6 个 SQL 块 + `demoProvider`(JAVA) + `demoApi`(API) + 3 本字典 | 占位符与默认值、手填参数、三种循环、嵌套与 `where`、竖向合并、循环行跨块合并、**动态列**、转换与字典、图片与二维码、三种数据源 |
+| 综合示例（Excel） | `ExcelShowcase` | [`excel-showcase.xlsx`](./docs/public/demo/excel-showcase.xlsx) | XLSX / 导出 ORIGINAL | 6 个 SQL 块 + 3 本字典 | 整格数字与混排文本、行内与区域循环、嵌套、`merge` 两种列写法、循环行跨块合并、**动态列**、转换与字典、图片与二维码、多 sheet |
 | 正式验收报告（Word） | `WordAcceptanceReport` | [`word-acceptance-report.docx`](./docs/public/demo/word-acceptance-report.docx) | DOCX / 导出 ORIGINAL | 20 个 SQL 块 | 交付级长文档、目录域、页眉页脚 |
 | 正式验收报告（Excel） | `ExcelAcceptanceReport` | [`excel-acceptance-report.xlsx`](./docs/public/demo/excel-acceptance-report.xlsx) | XLSX / 导出 ORIGINAL | 5 个 SQL 块 | 多 sheet、合并单元格、KPI 卡片 |
 
@@ -767,7 +769,7 @@ doc-template:
 
 **已实现**：模板元数据 CRUD、文件上传/版本/下载/预览、删除时同步清理云存储、数据块 CRUD（**表单化配置**）与**执行器（Java Provider / SQL / API 三种数据源）**、DOCX/XLSX 占位符渲染（含明细行循环、**动态列**、**图片字段与二维码字段**）、**字段值转换与数据字典**、模拟生成、内置 PDF 导出、生成记录与结果文件、Provider 列表、可插拔认证（none / custom）、嵌入式管理页面（模板信息与数据块合并为双 Tab 弹窗）、示例 iframe/代理/认证配置。
 
-**尚未实现**：复杂模板语法（条件判断、图表）、循环区的合并单元格、异步生成任务队列、细粒度业务数据权限适配器。
+**尚未实现**：复杂模板语法（条件判断、图表）、循环块内部的跨行合并（改用 `merge=` 声明）、异步生成任务队列、细粒度业务数据权限适配器。
 
 ## 🔐 直接访问页面与认证
 

@@ -6,7 +6,7 @@
 --   一、占位符写法      美元花括号 / 双层花括号 / 默认值 / 手填参数 / 点号取嵌套
 --   二、明细行循环      行内标记 / 区域循环 / 段落块循环
 --   三、嵌套循环        外层项自带 items / 两个扁平数组用 where 关联
---   四、竖向合并        merge=1,2 by=material_code / 只写 merge 按文本比较
+--   四、竖向合并        merge=1,2 by=material_code / 只写 merge 按文本比较 / 模板里预先合并的分类列随循环拉长
 --   五、字段值转换      数据块 converters（含字典、宿主自定义转换器）+ 占位符就地转换
 --   六、图片与二维码    imageFields / qrCodes（二维码中间叠同块另一个字段的小图）
 --   七、三种数据源      JAVA Provider / API / SQL
