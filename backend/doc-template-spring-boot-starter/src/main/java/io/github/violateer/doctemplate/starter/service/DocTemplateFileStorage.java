@@ -91,6 +91,27 @@ public class DocTemplateFileStorage implements AutoCloseable {
         return root.relativize(target).toString().replace("\\", "/");
     }
 
+    /**
+     * 用新内容覆盖已有位置（版本覆盖更新用）。
+     *
+     * <p>位置保持不变，所以引用这个版本的下载地址不会失效，也不会多出一个孤儿对象；
+     * 本地磁盘与 S3 都是覆盖写。</p>
+     */
+    public void overwrite(String location, byte[] bytes) throws Exception {
+        if (StrUtil.isBlank(location)) throw new IllegalArgumentException("文件位置为空，无法覆盖");
+        if (location.startsWith("s3://")) {
+            String[] target = parseS3Location(location);
+            s3.putObject(PutObjectRequest.builder().bucket(target[0]).key(target[1]).build(),
+                    RequestBody.fromBytes(bytes));
+            return;
+        }
+        Path root = Path.of(properties.getBasePath()).toAbsolutePath().normalize();
+        Path target = root.resolve(location).normalize();
+        if (!target.startsWith(root)) throw new IllegalArgumentException("文件路径不合法");
+        Files.createDirectories(target.getParent());
+        Files.copy(new java.io.ByteArrayInputStream(bytes), target, StandardCopyOption.REPLACE_EXISTING);
+    }
+
     public byte[] read(String location) throws Exception {
         if (location != null && location.startsWith("s3://")) {
             String[] target = parseS3Location(location);

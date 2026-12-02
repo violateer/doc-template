@@ -18,6 +18,8 @@ import org.apache.poi.xssf.usermodel.XSSFRow;
 import org.apache.poi.xssf.usermodel.XSSFSheet;
 import org.apache.poi.xssf.usermodel.XSSFWorkbook;
 import org.apache.poi.xwpf.usermodel.*;
+import org.apache.xmlbeans.XmlCursor;
+import org.openxmlformats.schemas.drawingml.x2006.main.CTPoint2D;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTDecimalNumber;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTP;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTR;
@@ -2185,6 +2187,10 @@ public class DocTemplateRenderer {
      * 只是把 {@code editAs} 改成 {@code oneCell}，元素本身没变。部分渲染器（WPS 就是一例）不看
      * {@code editAs}、也不看 {@code a:ext}，直接按起止两格的范围出图，图片就被拉成单元格的形状。
      * {@code oneCellAnchor} 没有「结束格」，尺寸只能来自 {@code xdr:ext}，这类渲染器才会老实。</p>
+     *
+     * <p>{@code spPr/a:xfrm/a:off} 要归零：{@code oneCellAnchor} 的位置只由 {@code xdr:from} 决定，
+     * 图片自身的偏移按规范应为 0。POI 写进来的 {@code a:off} 就是 {@code dx1/dy1}，Excel 会忽略，
+     * 但按 {@code a:off} 定位的渲染器会把它叠加到 {@code xdr:from} 上，图片再右移、下移一次。</p>
      */
     private static void switchToFixedSizeAnchor(XSSFDrawing drawing, DocTemplateImageLoader.ImagePayload payload) {
         var ct = drawing.getCTDrawing();
@@ -2197,9 +2203,37 @@ public class DocTemplateRenderer {
         target.addNewExt().setCx((long) payload.widthPx() * DocTemplateImageLoader.EMU_PER_PIXEL);
         target.getExt().setCy((long) payload.heightPx() * DocTemplateImageLoader.EMU_PER_PIXEL);
         target.addNewPic().set(source.getPic());
+        // 位置由 xdr:from 决定，图形自身的偏移量归零，避免渲染器重复叠加
+        var spPr = target.getPic().getSpPr();
+        if (spPr != null && spPr.getXfrm() != null) {
+            zeroPoint(spPr.getXfrm().getOff());
+        }
         // clientData 记录「不要移动 / 不要缩放」这两条提示，缺了它部分渲染器会自行发挥
         if (source.getClientData() != null) target.setClientData(source.getClientData());
         ct.removeTwoCellAnchor(index);
+    }
+
+    /**
+     * 把一个 {@code a:off} 的 {@code x} / {@code y} 改成 0。
+     *
+     * <p>不用 {@code CTPoint2D.setX}：{@code ST_Coordinate} 在 POI 4.x 的 schema 里是 {@code long}，
+     * 到 5.x 变成联合类型 {@code Object}，两边签名不同。编译期和运行期的 POI 版本一旦不一致，
+     * 调用方就会抛 {@code NoSuchMethodError}（{@code setX(long)} 与 {@code setX(Object)} 互不认）。
+     * 直接改 XML 属性，任何版本的 schema 都成立。</p>
+     */
+    private static void zeroPoint(CTPoint2D point) {
+        if (point == null) return;
+        XmlCursor cursor = point.newCursor();
+        try {
+            if (!cursor.toFirstAttribute()) return;
+            do {
+                String name = cursor.getName().getLocalPart();
+                if ("x".equals(name) || "y".equals(name)) cursor.setTextValue("0");
+            } while (cursor.toNextAttribute());
+        } finally {
+            // 用 dispose()：xmlbeans 3.x 的 XmlCursor 没有 close()，close() 是 5.x 才补上的
+            cursor.dispose();
+        }
     }
 
     /** 单元格所在的合并区，不在合并区里返回 {@code null}。 */
@@ -2243,13 +2277,39 @@ public class DocTemplateRenderer {
      * </ul>
      *
      * <p>按 7 算会低估中文模板的列宽：三列合并的格子少算 37px，居中偏移少 18px，图片明显偏左。</p>
+     *
+     * <p>取字体不能只看字体表第 0 项：那一项是<b>工作簿默认字体</b>，Excel 存出来的模板一律写成
+     * Calibri，而单元格里实际用的是宋体。按第 0 项判断会让所有中文模板都落进拉丁分支（7px），
+     * 与渲染器按宋体排出来的列宽差 1px/字符，三列合并就偏左 20 多像素。所以先找字体表里
+     * 第一个中文字体，找不到再退回默认字体。</p>
      */
     private static int maxDigitWidth(Sheet sheet) {
-        Font font = sheet.getWorkbook().getFontAt(0);
+        Font font = representativeFont(sheet);
         String name = font == null ? "" : String.valueOf(font.getFontName());
         float points = font == null ? 11f : font.getFontHeightInPoints();
         float halfEm = points * 96f / 72f / 2f;
         return isCjkFont(name) ? (int) Math.ceil(halfEm) : Math.max(6, Math.round(halfEm));
+    }
+
+    /**
+     * 代表字体：字体表里第一个中文字体，没有则用默认字体（第 0 项）。
+     *
+     * <p>模板的正文几乎都是宋体，默认字体却常年是 Calibri；渲染器折算列宽时用的是正文的字体，
+     * 这里跟着它走，居中量才和渲染器算出来的列宽一致。</p>
+     *
+     * <p>字体数量用 {@code getNumberOfFontsAsInt()} 取，不能用 {@code getNumberOfFonts()}：
+     * 后者在 POI 4.x 里返回 {@code short}，返回 {@code int} 的重载到 5.x 才有，编译期按 5.4 通过、
+     * 宿主服务用 4.1.2 运行时会抛 {@code NoSuchMethodError}。{@code getNumberOfFontsAsInt()}
+     * 自 4.0 起就有，两个版本都能用。</p>
+     */
+    private static Font representativeFont(Sheet sheet) {
+        Workbook workbook = sheet.getWorkbook();
+        int count = workbook.getNumberOfFontsAsInt();
+        for (int i = 0; i < count; i++) {
+            Font font = workbook.getFontAt(i);
+            if (font != null && isCjkFont(String.valueOf(font.getFontName()))) return font;
+        }
+        return workbook.getFontAt(0);
     }
 
     /** 字体名是否指向中文字体（中文名、拼音名都算）。 */

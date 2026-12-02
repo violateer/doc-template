@@ -78,11 +78,17 @@ public class DocTemplateService {
     /**
      * 取异常消息用于展示/入库。SQL 数据块的异常消息已脱敏，此时要取「外层包装消息」而不是根因，
      * 否则 {@code rootCauseMessage} 会把数据库原文（表名、列名、SQL 片段）又捞回来。
+     *
+     * <p>{@link IllegalStateException} 同理：本模块抛它的地方都写好了给人看的文案（依赖缺失、
+     * 记录没有文件这类），根因往往只是底层库的一句话，取根因会把「怎么办」丢掉。</p>
      */
     private static String rootMessage(Throwable error) {
         for (Throwable current = error; current != null && current != current.getCause(); current = current.getCause()) {
             if (current instanceof DocTemplateSqlException) {
                 return StrUtil.blankToDefault(error.getMessage(), "SQL 执行失败");
+            }
+            if (current instanceof IllegalStateException) {
+                return StrUtil.blankToDefault(error.getMessage(), error.getClass().getSimpleName());
             }
         }
         return StrUtil.blankToDefault(ExceptionUtil.getRootCauseMessage(error), error.getClass().getSimpleName());
@@ -264,10 +270,7 @@ public class DocTemplateService {
         DocTemplateEntity t = requireTemplate(id);
         if (bytes == null || bytes.length == 0) throw new IllegalArgumentException("文件内容为空");
         String name = StrUtil.blankToDefault(fileName, "template");
-        String suffix = FileUtil.extName(name);
-        String ext = StrUtil.equalsIgnoreCase("docx", suffix) ? "DOCX" : StrUtil.equalsIgnoreCase("xlsx", suffix) ? "XLSX" : "";
-        if (ext.isEmpty())
-            throw new IllegalArgumentException("不支持该文件类型，只支持 .docx 和 .xlsx");
+        String ext = versionFileType(name);
         String storedLocation = fileStorage.store(id, name, bytes);
         String sha = sha256(bytes);
         DocTemplateVersionEntity latest = versionRepository.findLatest(id);
@@ -285,6 +288,47 @@ public class DocTemplateService {
         t.setCurrentVersionId(v.getId());
         t.setUpdateTime(LocalDateTime.now());
         templateRepository.update(t);
+        return toMap(v);
+    }
+
+    /**
+     * 改版本名称：只改列表展示与下载用的文件名，不动文件内容、版本号与创建时间。
+     *
+     * <p>不允许借改名换扩展名 —— 文件类型跟着扩展名走，改了名字却还是原来的文件，
+     * 生成时会按错误的格式解析。</p>
+     */
+    public Map<String, Object> renameVersion(long templateId, long versionId, String fileName) {
+        DocTemplateVersionEntity v = requireVersionOf(templateId, versionId);
+        v.setFileName(renamedVersion(v.getFileName(), fileName));
+        versionRepository.update(v);
+        return toMap(v);
+    }
+
+    /**
+     * 覆盖更新：用新文件替换这个版本的内容，版本号与版本名称都不变，不产生新版本。
+     *
+     * <p>写的是同一个存储对象，下载地址不变。名称保留原来的 —— 覆盖是「同一份文件的修订」，
+     * 不是重新上传；因此也不允许换文件类型，否则名字写着 docx、内容却是 xlsx，生成时按错的格式解析。
+     * 要换类型就上传新版本。</p>
+     */
+    public Map<String, Object> replaceVersion(long templateId, long versionId, MultipartFile file) throws Exception {
+        if (file == null || file.isEmpty()) throw new IllegalArgumentException("请选择要上传的文件");
+        DocTemplateVersionEntity v = requireVersionOf(templateId, versionId);
+        String currentExt = FileUtil.extName(v.getFileName());
+        String uploadedType = versionFileType(StrUtil.blankToDefault(file.getOriginalFilename(), v.getFileName()));
+        if (!uploadedType.equalsIgnoreCase(currentExt))
+            throw new IllegalArgumentException("覆盖更新不能换文件类型：当前版本是 ." + currentExt.toLowerCase(Locale.ROOT)
+                    + "，上传的是 ." + uploadedType.toLowerCase(Locale.ROOT) + "。要换类型请上传新版本");
+        byte[] bytes = file.getBytes();
+        fileStorage.overwrite(v.getFileUrl(), bytes);
+        v.setFileSha256(sha256(bytes));
+        versionRepository.update(v);
+        // 名称与类型都没变，模板元数据只需要在覆盖当前版本时刷新一下更新时间
+        DocTemplateEntity t = requireTemplate(templateId);
+        if (Objects.equals(t.getCurrentVersionId(), versionId)) {
+            t.setUpdateTime(LocalDateTime.now());
+            templateRepository.update(t);
+        }
         return toMap(v);
     }
 
@@ -849,6 +893,34 @@ public class DocTemplateService {
         DocTemplateVersionEntity e = versionRepository.findById(id);
         if (e == null) throw new NoSuchElementException("版本不存在：" + id);
         return e;
+    }
+
+    /** 版本必须属于这个模板：拿别的模板的版本 id 改名或覆盖会串数据。 */
+    private DocTemplateVersionEntity requireVersionOf(long templateId, long versionId) {
+        DocTemplateVersionEntity v = requireVersion(versionId);
+        if (!Objects.equals(v.getTemplateId(), templateId))
+            throw new IllegalArgumentException("版本 " + versionId + " 不属于该模板");
+        return v;
+    }
+
+    /** 版本名称：没写扩展名就沿用原来的；写了别的扩展名直接拒绝。 */
+    private static String renamedVersion(String current, String raw) {
+        String name = StrUtil.blankToDefault(raw, "").trim();
+        if (name.isEmpty()) throw new IllegalArgumentException("版本名称不能为空");
+        String currentExt = FileUtil.extName(current);
+        String ext = FileUtil.extName(name);
+        if (ext.isEmpty()) return currentExt.isEmpty() ? name : name + "." + currentExt;
+        if (!StrUtil.equalsIgnoreCase(ext, currentExt))
+            throw new IllegalArgumentException("只能改名称，不能改文件类型：当前是 ." + currentExt + "，不能改成 ." + ext);
+        return name;
+    }
+
+    /** 上传 / 覆盖时的文件类型；只接受 docx 与 xlsx。 */
+    private static String versionFileType(String fileName) {
+        String ext = FileUtil.extName(fileName);
+        if (StrUtil.equalsIgnoreCase("docx", ext)) return "DOCX";
+        if (StrUtil.equalsIgnoreCase("xlsx", ext)) return "XLSX";
+        throw new IllegalArgumentException("不支持该文件类型，只支持 .docx 和 .xlsx");
     }
 
     private DocTemplateGenerateRecordEntity requireRecord(long id) {

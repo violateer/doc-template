@@ -21,6 +21,8 @@
 | `POST` | `/templates/{id}/file` | 上传文件（`multipart/form-data`，字段名 `file`） |
 | `GET` | `/templates/{id}/versions` | 版本列表 |
 | `PUT` | `/templates/{id}/versions/{versionId}/current` | 把历史版本切换为当前版本 |
+| `PUT` | `/templates/{id}/versions/{versionId}` | 改版本名称，body `{"fileName":"对账单_2026.docx"}`；只改名称与下载文件名，不能借改名换扩展名 |
+| `PUT` | `/templates/{id}/versions/{versionId}/file` | 覆盖更新该版本文件（`multipart/form-data`，字段名 `file`）：版本号与版本名称不变、不新增版本，文件类型须与当前版本一致 |
 | `DELETE` | `/templates/{id}/versions/{versionId}` | 删除版本（连带删存储对象） |
 | `GET` | `/templates/versions/{versionId}/download` | 下载（`Content-Disposition: attachment`） |
 | `GET` | `/templates/versions/{versionId}/preview` | 内联预览（`inline`，`Cache-Control: no-store`） |

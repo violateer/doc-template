@@ -49,7 +49,14 @@
         <project.reporting.outputEncoding>UTF-8</project.reporting.outputEncoding>
         <spring-boot.version>3.3.5</spring-boot.version>
         <hutool.version>5.8.47</hutool.version>
-        <poi.version>5.4.1</poi.version>
+        <!--
+          按宿主实际使用的 POI 版本编译，不要往上抬。
+          4.x 与 5.x 的 schema 签名不兼容（如 CTPoint2D.setX 在 4.x 是 long、5.x 是 Object，
+          Workbook.getNumberOfFonts 在 4.x 返回 short、5.x 才有 int 重载），用 5.x 编译出的字节码
+          在 4.x 上运行会抛 NoSuchMethodError / NoClassDefFoundError。
+          按低版本编译只会用到 4.x 就有的 API，宿主升到 5.x 仍然兼容。
+        -->
+        <poi.version>4.1.2</poi.version>
         <minipdf.version>0.4.1</minipdf.version>
         <awssdk.version>2.29.26</awssdk.version>
         <zxing.version>3.5.3</zxing.version>

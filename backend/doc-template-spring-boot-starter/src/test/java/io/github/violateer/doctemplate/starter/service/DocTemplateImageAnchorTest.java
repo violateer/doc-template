@@ -256,4 +256,55 @@ class DocTemplateImageAnchorTest {
                     "宋体 11 磅应按 8px 字宽换算，且不加内边距");
         }
     }
+
+    /**
+     * 真实模板的字体表：第 0 项是工作簿默认字体 Calibri，宋体排在后面。
+     *
+     * <p>Excel 存出来的中文模板都是这个样子 —— 默认字体是 Calibri，单元格却用宋体。
+     * 只看字体表第 0 项会一律按 7px 折算，合并区算窄 37px，图片偏左 18px 以上。</p>
+     */
+    @Test
+    @DisplayName("默认字体是 Calibri、单元格用宋体时，仍按 8px 字宽换算")
+    void usesCjkFontEvenWhenDefaultFontIsLatin() throws Exception {
+        byte[] template;
+        try (XSSFWorkbook workbook = new XSSFWorkbook();
+             ByteArrayOutputStream out = new ByteArrayOutputStream()) {
+            // 第 0 项保持 POI 新建工作簿的 Calibri，宋体作为另一项追加到字体表
+            assertEquals("Calibri", workbook.getFontAt(0).getFontName(), "前提：默认字体是 Calibri");
+            var cjkFont = workbook.createFont();
+            cjkFont.setFontName("宋体");
+            cjkFont.setFontHeightInPoints((short) 11);
+            var cjkStyle = workbook.createCellStyle();
+            cjkStyle.setFont(cjkFont);
+
+            XSSFSheet sheet = workbook.createSheet("标签");
+            sheet.setColumnWidth(FIRST_COL, 11 * 256);
+            sheet.setColumnWidth(FIRST_COL + 1, 9 * 256);
+            sheet.setColumnWidth(FIRST_COL + 2, 17 * 256);
+            for (int r = FIRST_ROW; r <= LAST_ROW; r++) {
+                sheet.createRow(r).setHeightInPoints(ROW_HEIGHT_POINTS);
+            }
+            var cell = sheet.getRow(FIRST_ROW).createCell(FIRST_COL);
+            cell.setCellValue("${form.logo}");
+            cell.setCellStyle(cjkStyle);
+            sheet.addMergedRegion(new CellRangeAddress(FIRST_ROW, LAST_ROW, FIRST_COL, LAST_COL));
+            workbook.write(out);
+            template = out.toByteArray();
+        }
+
+        byte[] output = new DocTemplateRenderer().render(template, "XLSX",
+                Map.of("form", Map.of("logo", pngDataUri())),
+                List.of(new DocTemplateImageSpec("logo", IMAGE_SIZE, IMAGE_SIZE, "CENTER", PADDING)));
+
+        try (XSSFWorkbook workbook = new XSSFWorkbook(new ByteArrayInputStream(output))) {
+            var anchor = workbook.getSheetAt(0).getDrawingPatriarch().getCTDrawing().getOneCellAnchorArray(0);
+            // 按 7 折算时合并区只有 259px，偏移是 (259-140)/2 = 60；按 8 才是 78
+            assertEquals(78, offsetPx(anchor.getFrom().getColOff()),
+                    "单元格用宋体就应按 8px 字宽换算，不能跟着默认字体走 7px");
+            assertEquals(0, offsetPx(anchor.getPic().getSpPr().getXfrm().getOff().getX()),
+                    "oneCellAnchor 的图形偏移应为 0，位置只由 xdr:from 决定");
+            assertEquals(0, offsetPx(anchor.getPic().getSpPr().getXfrm().getOff().getY()),
+                    "oneCellAnchor 的图形偏移应为 0，位置只由 xdr:from 决定");
+        }
+    }
 }

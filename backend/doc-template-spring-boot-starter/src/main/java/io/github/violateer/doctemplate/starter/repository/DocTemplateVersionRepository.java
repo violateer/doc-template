@@ -77,6 +77,20 @@ public class DocTemplateVersionRepository {
         if (id != null) e.setId(id);
     }
 
+    /**
+     * 改文件名、文件位置与摘要。版本号与创建时间不动 —— 覆盖更新不产生新版本，
+     * 改这两列会让版本列表的顺序和「第几版」对不上。
+     */
+    public void update(DocTemplateVersionEntity e) {
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("id", e.getId())
+                .addValue("fileName", e.getFileName())
+                .addValue("fileUrl", e.getFileUrl())
+                .addValue("fileSha256", e.getFileSha256(), Types.VARCHAR);
+        jdbc.update("UPDATE doc_template_version SET file_name = :fileName, file_url = :fileUrl,"
+                + " file_sha256 = :fileSha256 WHERE id = :id", params);
+    }
+
     public void deleteById(long id) {
         jdbc.update("DELETE FROM doc_template_version WHERE id = :id", new MapSqlParameterSource("id", id));
     }

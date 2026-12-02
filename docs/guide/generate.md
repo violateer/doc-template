@@ -24,6 +24,10 @@ Content-Type: application/json
 
 返回的就是一条生成记录，含 `status`、`result_file_url`、`error_message`。
 
+::: tip PDF 导出要求 POI 5.x
+内置转换引擎依赖 POI 5.4.1。宿主自带的 Excel 导出工具常把 POI 锁在 4.1.2，两个版本同时出现在 classpath 上时，导出会报缺少 `org.apache.poi.ss.usermodel.PageMargin`。启动日志会指出当前 POI 版本，把宿主侧 POI 升到 5.4.1 或在依赖里排除旧版本即可。
+:::
+
 ## 执行顺序
 
 ```text

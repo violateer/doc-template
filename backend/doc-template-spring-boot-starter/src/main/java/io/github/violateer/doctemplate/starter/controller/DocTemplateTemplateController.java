@@ -101,6 +101,32 @@ public class DocTemplateTemplateController {
         return service.setCurrentVersion(id, versionId);
     }
 
+    /**
+     * 改版本名称：只改列表展示与下载用的文件名，不动文件内容与版本号。
+     *
+     * <p>请求体接受 {@code {"fileName":"..."}}，也接受 {@code {"name":"..."}}；
+     * 不写扩展名时沿用原文件的扩展名。</p>
+     */
+    @PutMapping("/{id}/versions/{versionId}")
+    public Map<String, Object> renameVersion(@PathVariable("id") long id,
+                                             @PathVariable("versionId") long versionId,
+                                             @RequestBody Map<String, Object> body) {
+        Object name = body == null ? null : (body.get("fileName") != null ? body.get("fileName") : body.get("name"));
+        return service.renameVersion(id, versionId, name == null ? null : String.valueOf(name));
+    }
+
+    /**
+     * 覆盖更新：用上传的文件替换该版本的内容，版本号与版本名称都不变，不新增版本。
+     *
+     * <p>存储上写的是同一个对象，下载地址不变；文件类型必须与当前版本一致，要换类型请上传新版本。</p>
+     */
+    @PutMapping(value = "/{id}/versions/{versionId}/file", consumes = MediaType.MULTIPART_FORM_DATA_VALUE)
+    public Map<String, Object> replaceVersion(@PathVariable("id") long id,
+                                              @PathVariable("versionId") long versionId,
+                                              @RequestPart("file") MultipartFile file) throws Exception {
+        return service.replaceVersion(id, versionId, file);
+    }
+
     @GetMapping("/versions/{versionId}/download")
     public ResponseEntity<byte[]> download(@PathVariable("versionId") long versionId) throws Exception {
         return DocTemplateFileResponses.attachment(service.versionFileBytes(versionId), service.versionFileName(versionId), service.versionContentType(versionId));

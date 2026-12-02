@@ -138,9 +138,18 @@ public class DocTemplateSnapshotReader {
         return style(bold, alignment(paragraph.getAlignment()));
     }
 
+    /**
+     * 段落对齐转成快照里的文字。
+     *
+     * <p>POI 5.x 把左右对齐改叫 {@code START} / {@code END} 并废弃了 {@code LEFT} / {@code RIGHT}；
+     * 宿主服务用的是 POI 4.1.2，直接引用这两个常量编译不过（字段不存在）。按枚举名判断即可，
+     * 两个大版本都能走通。左对齐本来就不写进快照（返回 {@code null}），这里只认 {@code END}。</p>
+     */
     private static String alignment(ParagraphAlignment alignment) {
+        if (alignment == null) return null;
         if (alignment == ParagraphAlignment.CENTER) return "center";
-        if (alignment == ParagraphAlignment.RIGHT || alignment == ParagraphAlignment.END) return "right";
+        if (alignment == ParagraphAlignment.RIGHT) return "right";
+        if ("END".equals(alignment.name())) return "right";
         return null;
     }
 

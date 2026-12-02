@@ -9,6 +9,7 @@ import io.github.minisoftware.minipdf.MiniPdf;
 import io.github.minisoftware.minipdf.MiniPdfException;
 import io.github.minisoftware.minipdf.OfficeFormat;
 import io.github.minisoftware.minipdf.PageSize;
+import org.apache.poi.Version;
 import org.apache.poi.ss.usermodel.Cell;
 import org.apache.poi.ss.usermodel.CellType;
 import org.apache.poi.ss.usermodel.Row;
@@ -18,6 +19,9 @@ import org.apache.poi.xwpf.usermodel.XWPFDocument;
 import org.openxmlformats.schemas.wordprocessingml.x2006.main.CTSectPr;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
+import org.w3c.dom.Element;
+import org.w3c.dom.Node;
+import org.w3c.dom.NodeList;
 
 import java.io.ByteArrayInputStream;
 import java.io.ByteArrayOutputStream;
@@ -40,6 +44,13 @@ public class DocTemplatePdfRenderer {
     /** {@code ST_UniversalMeasure}：数值 + 单位，例如 {@code 21cm}、{@code 842pt}。 */
     private static final Pattern UNIVERSAL_MEASURE =
             Pattern.compile("(-?\\d+(?:\\.\\d+)?)\\s*(mm|cm|in|pt|pc|pi)");
+
+    /** {@code ST_TwipsMeasure} 的纯数值形态：单位是 twips，1/20 磅。 */
+    private static final Pattern PLAIN_TWIPS = Pattern.compile("-?\\d+(?:\\.\\d+)?");
+
+    /** WordprocessingML 命名空间，读 {@code w:pgSz} 的属性用。 */
+    private static final String WORD_NAMESPACE =
+            "http://schemas.openxmlformats.org/wordprocessingml/2006/main";
 
     /** 能覆盖中文的字体；按顺序取第一个读得到的注册给 MiniPdf。 */
     private static final String[] FONT_CANDIDATES = {
@@ -64,6 +75,34 @@ public class DocTemplatePdfRenderer {
 
     public DocTemplatePdfRenderer(DocTemplateProperties properties) {
         this.properties = properties;
+        warnIfPoiTooOld();
+    }
+
+    /**
+     * 内置引擎要求 POI 5.x，宿主带旧版 POI 时启动就提示。
+     *
+     * <p>宿主自带的 Excel 导出工具常把 POI 锁在 4.x（4.1.2 最常见），Maven 的依赖仲裁会让旧版胜出；
+     * 此时 POI 5.x 才有的类缺失，直到第一次导出才炸成 {@code NoClassDefFoundError}，
+     * 而那条堆栈看不出是依赖冲突。</p>
+     */
+    private static void warnIfPoiTooOld() {
+        try {
+            Class.forName("org.apache.poi.ss.usermodel.PageMargin", false, DocTemplatePdfRenderer.class.getClassLoader());
+        } catch (ClassNotFoundException | LinkageError error) {
+            log.warn("PDF 导出不可用：运行时 POI 版本 {} 低于 5.x（缺少 org.apache.poi.ss.usermodel.PageMargin）。"
+                            + "内置转换引擎要求 POI 5.4.1；classpath 上可能同时存在两个版本的 POI，"
+                            + "请升级宿主引入的 POI 或在依赖里排除旧版本。",
+                    poiVersion());
+        }
+    }
+
+    /** 运行时 POI 版本；读不到返回 {@code unknown}，不因为一句日志让启动失败。 */
+    private static String poiVersion() {
+        try {
+            return Version.getVersion();
+        } catch (LinkageError | RuntimeException error) {
+            return "unknown";
+        }
     }
 
     /**
@@ -91,6 +130,13 @@ public class DocTemplatePdfRenderer {
             } catch (MiniPdfException error) {
                 String detail = StrUtil.blankToDefault(error.getMessage(), error.getClass().getSimpleName());
                 throw new IllegalStateException("PDF 转换失败（" + fileType + "）：" + detail, error);
+            } catch (LinkageError error) {
+                // POI 4.x 缺 PageMargin 这类类，报出来的是 NoClassDefFoundError，堆栈里看不出是依赖冲突
+                String missing = StrUtil.blankToDefault(error.getMessage(), "POI 5.x 相关类");
+                throw new IllegalStateException("PDF 转换失败（" + fileType + "）：运行时缺少 " + missing
+                        + "（当前 POI 版本 " + poiVersion() + "）。内置转换引擎要求 POI 5.4.1；"
+                        + "classpath 上可能同时存在两个版本的 POI，请升级宿主引入的 POI 或在依赖里排除旧版本"
+                        + "（常见来源：宿主自带的 Excel 导出工具）。", error);
             }
         }
     }
@@ -135,9 +181,10 @@ public class DocTemplatePdfRenderer {
     private static PageSize pageSizeOf(byte[] source) {
         try (XWPFDocument document = new XWPFDocument(new ByteArrayInputStream(source))) {
             CTSectPr sectPr = document.getDocument().getBody().getSectPr();
-            if (sectPr != null && sectPr.getPgSz() != null) {
-                float width = pointsOf(sectPr.getPgSz().getW());
-                float height = pointsOf(sectPr.getPgSz().getH());
+            String[] size = pgSzAttributes(sectPr);
+            if (size != null) {
+                float width = pointsOf(size[0]);
+                float height = pointsOf(size[1]);
                 if (width > 0f && height > 0f) {
                     return PageSize.of(width, height);
                 }
@@ -149,18 +196,49 @@ public class DocTemplatePdfRenderer {
     }
 
     /**
+     * 从 {@code w:sectPr} 里取 {@code w:pgSz} 的 {@code w} / {@code h} 原始值，没有则返回 {@code null}。
+     *
+     * <p>走 DOM 而不是 {@code sectPr.getPgSz()}：后者的返回类型是 {@code CTPageSz}，只有
+     * poi-ooxml-full 才带这个类，宿主用 poi-ooxml-lite（POI 4.1.2 的默认依赖）时运行期会
+     * {@code NoClassDefFoundError}。{@code pgSz} 的 {@code w}/{@code h} 本身就是
+     * {@code ST_TwipsMeasure}（twips 数值或带单位的通用度量），读原始字符串再自己换算，
+     * 与 schema 类无关。</p>
+     */
+    private static String[] pgSzAttributes(CTSectPr sectPr) {
+        if (sectPr == null) return null;
+        NodeList children = sectPr.getDomNode().getChildNodes();
+        for (int i = 0; i < children.getLength(); i++) {
+            Node node = children.item(i);
+            if (node.getNodeType() != Node.ELEMENT_NODE) continue;
+            // DOM 不一定带命名空间信息，前缀名一起兜底
+            if (!"pgSz".equals(node.getLocalName()) && !"w:pgSz".equals(node.getNodeName())) continue;
+            Element element = (Element) node;
+            return new String[]{attribute(element, "w"), attribute(element, "h")};
+        }
+        return null;
+    }
+
+    /** 取 {@code w:xxx} 属性值，命名空间式、前缀式、裸名依次尝试，都没有返回空串。 */
+    private static String attribute(Element element, String name) {
+        String value = element.getAttributeNS(WORD_NAMESPACE, name);
+        if (value == null || value.isEmpty()) value = element.getAttribute("w:" + name);
+        if (value == null || value.isEmpty()) value = element.getAttribute(name);
+        return value == null ? "" : value.trim();
+    }
+
+    /**
      * 把一个 {@code pgSz} 属性换算成磅。
      *
      * <p>{@code w} / {@code h} 的类型是 {@code ST_TwipsMeasure}：既可以是一个纯 twips 数值，
-     * 也可以是带单位的通用度量（例如 {@code 21cm}），所以 POI 的 schema 里它们是
-     * {@link Object} 而不是数字。整数按 twips 处理（1/20 磅），字符串自带单位。</p>
+     * 也可以是带单位的通用度量（例如 {@code 21cm}）。纯数字按 twips 处理（1/20 磅），
+     * 带单位的按单位换算。</p>
      */
-    private static float pointsOf(Object measure) {
-        if (measure instanceof Number number) {
-            return number.floatValue() / 20f;
-        }
+    private static float pointsOf(String measure) {
         if (measure == null) return 0f;
-        Matcher matcher = UNIVERSAL_MEASURE.matcher(measure.toString().trim());
+        String text = measure.trim();
+        if (text.isEmpty()) return 0f;
+        if (PLAIN_TWIPS.matcher(text).matches()) return Float.parseFloat(text) / 20f;
+        Matcher matcher = UNIVERSAL_MEASURE.matcher(text);
         if (!matcher.matches()) return 0f;
         float value = Float.parseFloat(matcher.group(1));
         return switch (matcher.group(2)) {
